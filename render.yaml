@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: myvoice-studio
+    env: python
+    region: oregon
+    plan: free
+    buildCommand: "./render-build.sh"
+    startCommand: "python main.py"
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.8-flash
+      - key: DEFAULT_LANGUAGE
+        value: English
+      - key: DEFAULT_TEACHING_STYLE
+        value: Friendly Teacher
+      - key: DEFAULT_DURATION_MINUTES
+        value: "3"
+      - key: DEFAULT_SLIDE_COUNT
+        value: "6"

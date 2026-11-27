@@ -1,0 +1,50 @@
+# Python virtual environments
+.venv/
+venv/
+ENV/
+env/
+*.env*
+!.env.example
+
+# Byte-compiled / cache files
+__pycache__/
+*.py[cod]
+*$py.class
+*.pytest_cache/
+.coverage
+htmlcov/
+
+# Local credentials & certificates
+*.pem
+*.key
+*.cert
+*.id_rsa
+*.p12
+
+# Application project storage & database (persists locally / excluded from git)
+data/
+projects/
+voice_profiles/
+temp/
+temp_verification/
+bin/
+*.sqlite
+*.db
+*.db-shm
+*.db-wal
+*.log
+
+# Media files
+*.mp4
+*.wav
+*.mp3
+*.pptx
+
+# OS & IDE metadata
+*.lnk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+verify_real_api_and_ppt.py
+test_actual_api.py

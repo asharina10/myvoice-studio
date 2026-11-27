@@ -1,0 +1,3 @@
+"""
+MyVoice Studio - Core Package
+"""
