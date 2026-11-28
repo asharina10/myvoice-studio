@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MyVoice Studio - AI Video Creator with Voice Cloning</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --card-bg: #111827;
+      --card-border: #1f2937;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --secondary: #38bdf8;
+      --accent: #10b981;
+      --text: #f9fafb;
+      --muted: #9ca3af;
+      --radius: 10px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 24px;
+    }
+    .header {
+      background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+      padding: 20px 28px;
+      border-radius: 14px;
+      margin-bottom: 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+      border: 1px solid #334155;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 24px; font-weight: 700; color: #f8fafc; }
+    .brand span.tag {
+      background: var(--primary);
+      color: white;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+    }
+    .stats-bar { display: flex; gap: 12px; flex-wrap: wrap; }
+    .badge {
+      background: #1e293b;
+      border: 1px solid #334155;
+      padding: 6px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .badge span { color: var(--muted); }
+    .badge strong { color: var(--secondary); }
+    .tabs { display: flex; gap: 8px; margin-bottom: 20px; border-bottom: 1px solid var(--card-border); padding-bottom: 12px; flex-wrap: wrap; }
+    .tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--muted);
+      padding: 8px 18px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+      transition: all 0.2s;
+    }
+    .tab-btn.active, .tab-btn:hover { background: #1e293b; color: white; border-color: #334155; }
+    .tab-content { display: none; }
+    .tab-content.active { display: block; }
+    .card {
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+      border-radius: var(--radius);
+      padding: 24px;
+      margin-bottom: 20px;
+    }
+    .form-group { margin-bottom: 16px; }
+    label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+    input[type="text"], select, textarea {
+      width: 100%;
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: white;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    input[type="text"]:focus, select:focus, textarea:focus { outline: none; border-color: var(--secondary); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    button.btn-primary {
+      background: var(--primary);
+      color: white;
+      border: none;
+      padding: 12px 24px;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    button.btn-primary:hover { background: var(--primary-hover); }
+    button.btn-secondary {
+      background: #1e293b;
+      color: white;
+      border: 1px solid #334155;
+      padding: 8px 16px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button.btn-secondary:hover { background: #334155; }
+    .slide-card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    .slide-card h3 { color: var(--secondary); font-size: 18px; margin-bottom: 10px; }
+    .slide-card ul { margin-left: 20px; color: #cbd5e1; font-size: 14px; margin-bottom: 12px; }
+    .slide-card .insight { font-size: 13px; font-style: italic; color: #94a3b8; background: #0f172a; padding: 8px 12px; border-radius: 6px; }
+    .alert { padding: 12px 16px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; }
+    .alert-info { background: #1e293b; border-left: 4px solid var(--secondary); color: #e2e8f0; }
+    .alert-error { background: #3b0764; border-left: 4px solid #f43f5e; color: #fecdd3; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 13px; }
+    th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid #1f2937; }
+    th { background: #1e293b; color: var(--secondary); }
+  </style>
+</head>
+<body>
+
+  <!-- HEADER STATUS BAR -->
+  <div class="header">
+    <div class="brand">
+      <span style="font-size: 28px;">🎙️</span>
+      <div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <h1>MyVoice Studio</h1>
+          <span class="tag">Vercel Production</span>
+        </div>
+        <div style="font-size: 12px; color: var(--muted);">AI Topic-to-Presentation, Voice Cloning & YouTube Video Creator</div>
+      </div>
+    </div>
+    <div class="stats-bar">
+      <div class="badge"><span>Status:</span> <strong id="hdr-status" style="color: #34d399;">● Online</strong></div>
+      <div class="badge"><span>Model:</span> <strong id="hdr-model">gemini-3.8-flash</strong></div>
+      <div class="badge"><span>Architecture:</span> <strong style="color: #cbd5e1;">Vercel Serverless Gateway</strong></div>
+    </div>
+  </div>
+
+  <!-- TABS NAVIGATION -->
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('tab-create')">1. Create Video Lesson</button>
+    <button class="tab-btn" onclick="switchTab('tab-slides')">2. Slides Preview</button>
+    <button class="tab-btn" onclick="switchTab('tab-narration')">3. Narration Studio</button>
+    <button class="tab-btn" onclick="switchTab('tab-script')">4. Conversational Editor</button>
+    <button class="tab-btn" onclick="switchTab('tab-voice')">5. Voice Cloning Models</button>
+    <button class="tab-btn" onclick="switchTab('tab-diagnostics')">6. API & Settings</button>
+  </div>
+
+  <!-- TAB 1: CREATE VIDEO -->
+  <div id="tab-create" class="tab-content active">
+    <div class="card">
+      <h2 style="font-size: 18px; margin-bottom: 16px;">🎯 Generate Lesson Content with Gemini AI</h2>
+      <div class="form-group">
+        <label>Educational Topic Name *</label>
+        <input type="text" id="topic-input" placeholder="e.g. Introduction to Quantum Computing, How Photosynthesis Works, Machine Learning 101" />
+      </div>
+      <div class="form-group">
+        <label>Specific Key Points or Subtopics (Optional)</label>
+        <textarea id="keypoints-input" rows="2" placeholder="e.g. Superposition, Quantum Entanglement, Qubits vs Classical bits"></textarea>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Target Audience</label>
+          <select id="audience-select">
+            <option>College / Engineering Students</option>
+            <option>General Students</option>
+            <option>School Kids (Ages 10-15)</option>
+            <option>Professionals / Beginners</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Difficulty Level</label>
+          <select id="difficulty-select">
+            <option>Beginner</option>
+            <option>Intermediate</option>
+            <option>Advanced</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Presentation Language</label>
+          <select id="language-select">
+            <option>English</option>
+            <option>Tamil</option>
+            <option>Tanglish (Tamil + English)</option>
+            <option>Hindi</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Teaching Style</label>
+          <select id="style-select">
+            <option>Friendly Teacher</option>
+            <option>Classroom Lecturer</option>
+            <option>Professional Presenter</option>
+            <option>Simple Explanation</option>
+            <option>Detailed Explanation</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Slide Count (3 to 12)</label>
+          <input type="number" id="slides-cnt" value="6" min="3" max="12" />
+        </div>
+        <div class="form-group">
+          <label>Target Video Duration (Minutes)</label>
+          <input type="number" id="duration-min" value="3" min="1" max="10" />
+        </div>
+      </div>
+      <button class="btn-primary" onclick="handleGenerateContent()">🚀 Generate Educational Presentation</button>
+      <div id="create-status" style="margin-top: 14px;"></div>
+    </div>
+  </div>
+
+  <!-- TAB 2: SLIDES PREVIEW -->
+  <div id="tab-slides" class="tab-content">
+    <div class="card">
+      <h2 style="font-size: 18px; margin-bottom: 12px;">📊 Structured Presentation Slides</h2>
+      <div id="slides-container">
+        <p style="color: var(--muted);">No presentation generated yet. Return to Tab 1 to generate.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 3: NARRATION STUDIO -->
+  <div id="tab-narration" class="tab-content">
+    <div class="card">
+      <h2 style="font-size: 18px; margin-bottom: 12px;">🎙️ Slide-Wise Conversational Narration</h2>
+      <div class="form-group">
+        <label>Select Slide to Narrate</label>
+        <select id="narration-slide-select" onchange="displaySelectedNarration()"></select>
+      </div>
+      <div class="form-group">
+        <label>Teaching Narration Script</label>
+        <textarea id="narration-script-box" rows="5"></textarea>
+      </div>
+      <div style="display: flex; gap: 10px;">
+        <button class="btn-primary" onclick="handleGenerateNarration()">✨ Generate Slide Narration</button>
+      </div>
+      <div id="narration-status" style="margin-top: 12px;"></div>
+    </div>
+  </div>
+
+  <!-- TAB 4: SCRIPT EDITOR -->
+  <div id="tab-script" class="tab-content">
+    <div class="card">
+      <h2 style="font-size: 18px; margin-bottom: 12px;">💬 Chat with AI to Refine Narration</h2>
+      <div class="form-group">
+        <label>Instruction for Selected Slide</label>
+        <input type="text" id="chat-instruction-input" placeholder="e.g. Explain this more simply, add a real-world example, convert to Tanglish..." />
+      </div>
+      <div style="display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap;">
+        <button class="btn-secondary" onclick="setInstruction('Explain this more simply with an easy real-world analogy.')">💡 Explain Simply</button>
+        <button class="btn-secondary" onclick="setInstruction('Add a concrete real-world engineering example.')">🌍 Add Example</button>
+        <button class="btn-secondary" onclick="setInstruction('Explain in colloquial Tanglish (Tamil + English).')">🇮🇳 Convert to Tanglish</button>
+        <button class="btn-secondary" onclick="setInstruction('Add an engaging smooth transition leading into the next slide.')">➡️ Smooth Transition</button>
+      </div>
+      <button class="btn-primary" onclick="handleApplyEdit()">⚡ Apply AI Edit</button>
+      <div class="grid-2" style="margin-top: 18px;">
+        <div>
+          <label>Original Script</label>
+          <textarea id="editor-orig-script" rows="5" readonly></textarea>
+        </div>
+        <div>
+          <label>Revised Script (Live Editable)</label>
+          <textarea id="editor-revised-script" rows="5"></textarea>
+        </div>
+      </div>
+      <div id="editor-status" style="margin-top: 12px;"></div>
+    </div>
+  </div>
+
+  <!-- TAB 5: VOICE CLONING BENCHMARK -->
+  <div id="tab-voice" class="tab-content">
+    <div class="card">
+      <h2 style="font-size: 18px; margin-bottom: 12px;">🔬 Technical Evaluation: Voice Cloning Models (F5-TTS, Qwen3, CosyVoice, Edge-TTS)</h2>
+      <div class="alert alert-info">
+        <strong>Deployment Insight:</strong> On serverless platforms (like Vercel), speech synthesis and video rendering run via fast API integration, while full heavy GPU flow matching (F5-TTS) connects to a dedicated GPU runner.
+      </div>
+      <div id="voice-models-table-container">Loading comparison matrix...</div>
+    </div>
+  </div>
+
+  <!-- TAB 6: DIAGNOSTICS & SETTINGS -->
+  <div id="tab-diagnostics" class="tab-content">
+    <div class="card">
+      <h2 style="font-size: 18px; margin-bottom: 12px;">⚙️ Vercel System Diagnostics & Gemini Status</h2>
+      <button class="btn-secondary" onclick="loadHealth()">🧪 Refresh System Health & Models</button>
+      <div id="health-report" style="margin-top: 16px; font-family: monospace; font-size: 13px; background: #0f172a; padding: 14px; border-radius: 8px;"></div>
+    </div>
+  </div>
+
+  <script>
+    let currentSlides = [];
+
+    function switchTab(tabId) {
+      document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+      event.target.classList.add('active');
+      document.getElementById(tabId).classList.add('active');
+    }
+
+    function setInstruction(text) {
+      document.getElementById('chat-instruction-input').value = text;
+    }
+
+    async function loadHealth() {
+      try {
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        document.getElementById('hdr-model').innerText = data.active_model || 'gemini-3.8-flash';
+        document.getElementById('health-report').innerText = JSON.stringify(data, null, 2);
+      } catch (e) {
+        document.getElementById('health-report').innerText = "Offline or local test mode: " + e.message;
+      }
+    }
+
+    async function handleGenerateContent() {
+      const topic = document.getElementById('topic-input').value.trim();
+      const statusDiv = document.getElementById('create-status');
+      if (!topic) {
+        statusDiv.innerHTML = '<div class="alert alert-error">Please enter a topic name.</div>';
+        return;
+      }
+      statusDiv.innerHTML = '<div class="alert alert-info">⏳ Generating presentation content with Gemini... Please wait.</div>';
+
+      try {
+        const payload = {
+          topic: topic,
+          target_audience: document.getElementById('audience-select').value,
+          difficulty_level: document.getElementById('difficulty-select').value,
+          language: document.getElementById('language-select').value,
+          teaching_style: document.getElementById('style-select').value,
+          num_slides: document.getElementById('slides-cnt').value,
+          target_duration_minutes: document.getElementById('duration-min').value,
+          key_points: document.getElementById('keypoints-input').value
+        };
+        const res = await fetch('/api/generate-content', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const result = await res.json();
+        if (!result.success) {
+          statusDiv.innerHTML = `<div class="alert alert-error">❌ ${result.error}</div>`;
+          return;
+        }
+
+        currentSlides = result.data.slides || [];
+        renderSlides(currentSlides);
+        statusDiv.innerHTML = `<div class="alert alert-info">✅ Generated ${currentSlides.length} educational slides! Open Tab 2 to view.</div>`;
+      } catch (err) {
+        statusDiv.innerHTML = `<div class="alert alert-error">❌ Network error: ${err.message}</div>`;
+      }
+    }
+
+    function renderSlides(slides) {
+      const container = document.getElementById('slides-container');
+      const select = document.getElementById('narration-slide-select');
+      container.innerHTML = '';
+      select.innerHTML = '';
+
+      slides.forEach((s, idx) => {
+        const opt = document.createElement('option');
+        opt.value = idx;
+        opt.innerText = `Slide ${s.slide_number}: ${s.title}`;
+        select.appendChild(opt);
+
+        const card = document.createElement('div');
+        card.className = 'slide-card';
+        card.innerHTML = `
+          <h3>Slide ${s.slide_number}: ${s.title}</h3>
+          <ul>${(s.bullet_points || []).map(b => `<li>${b}</li>`).join('')}</ul>
+          ${s.explanation ? `<div class="insight"><strong>Core Insight:</strong> ${s.explanation}</div>` : ''}
+          ${s.example ? `<div style="margin-top: 8px; font-size: 13px; color: #38bdf8;"><strong>Example:</strong> ${s.example}</div>` : ''}
+        `;
+        container.appendChild(card);
+      });
+    }
+
+    async function handleGenerateNarration() {
+      if (!currentSlides.length) {
+        alert("Please generate presentation slides first in Tab 1.");
+        return;
+      }
+      const slideIdx = parseInt(document.getElementById('narration-slide-select').value || '0');
+      const slide = currentSlides[slideIdx];
+      const status = document.getElementById('narration-status');
+      status.innerHTML = '<div class="alert alert-info">⏳ Writing spoken teaching narration script...</div>';
+
+      try {
+        const payload = {
+          slide: slide,
+          slide_number: slide.slide_number,
+          total_slides: currentSlides.length,
+          topic: document.getElementById('topic-input').value,
+          style: document.getElementById('style-select').value,
+          language: document.getElementById('language-select').value
+        };
+        const res = await fetch('/api/generate-narration', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          document.getElementById('narration-script-box').value = data.narration;
+          document.getElementById('editor-orig-script').value = data.narration;
+          document.getElementById('editor-revised-script').value = data.narration;
+          status.innerHTML = '<div class="alert alert-info">✅ Narration ready!</div>';
+        } else {
+          status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+        }
+      } catch (err) {
+        status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
+
+    async function handleApplyEdit() {
+      const orig = document.getElementById('editor-orig-script').value;
+      const instruction = document.getElementById('chat-instruction-input').value;
+      const status = document.getElementById('editor-status');
+      if (!instruction) {
+        alert("Please enter an edit instruction.");
+        return;
+      }
+      status.innerHTML = '<div class="alert alert-info">⏳ Refining script with Gemini AI...</div>';
+
+      try {
+        const payload = {
+          current_script: orig,
+          user_instruction: instruction,
+          style: document.getElementById('style-select').value,
+          language: document.getElementById('language-select').value
+        };
+        const res = await fetch('/api/edit-script', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          document.getElementById('editor-revised-script').value = data.revised_script;
+          status.innerHTML = '<div class="alert alert-info">✅ Script revised!</div>';
+        } else {
+          status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+        }
+      } catch (err) {
+        status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
+
+    async function loadVoiceMatrix() {
+      try {
+        const res = await fetch('/api/voice-models');
+        const data = await res.json();
+        if (data.success && data.report.models) {
+          let html = '<table><thead><tr><th>Model</th><th>Architecture</th><th>Similarity</th><th>Tamil Support</th><th>Hardware</th></tr></thead><tbody>';
+          data.report.models.forEach(m => {
+            html += `<tr><td><strong>${m.name}</strong></td><td>${m.architecture}</td><td><span style="color: #34d399;">${m.speaker_similarity}</span></td><td>${m.tamil_pronunciation}</td><td>${m.hardware_requirements}</td></tr>`;
+          });
+          html += '</tbody></table>';
+          document.getElementById('voice-models-table-container').innerHTML = html;
+        }
+      } catch (e) {
+        document.getElementById('voice-models-table-container').innerText = "Matrix available locally and via API.";
+      }
+    }
+
+    // Auto load diagnostics and matrix
+    loadHealth();
+    loadVoiceMatrix();
+  </script>
+</body>
+</html>

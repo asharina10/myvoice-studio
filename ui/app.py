@@ -421,6 +421,7 @@ def create_app() -> gr.Blocks:
                 return None, gr.update(), "⚠️ Gemini API Key not configured. Please open Tab 10 (Settings) and enter your key.", build_status_header(None), gr.update(), gr.update()
 
             project_name = f"{topic[:35]} Lesson"
+            active_model = AppConfig.get_active_model()
             settings = {
                 "language": lang,
                 "teaching_style": style,
@@ -428,6 +429,7 @@ def create_app() -> gr.Blocks:
                 "slide_count": slides_cnt,
                 "audience": audience,
                 "difficulty": diff,
+                "model": active_model,
             }
 
             p_id = ProjectStorage.create_project(name=project_name, topic=topic, settings=settings)
@@ -444,6 +446,7 @@ def create_app() -> gr.Blocks:
                     target_duration_minutes=int(duration),
                     key_points=key_points,
                     difficulty_level=diff,
+                    model_name=active_model,
                 )
                 slides_list = content_data.get("slides", [])
                 ProjectStorage.save_slides(p_id, slides_list)
@@ -500,7 +503,10 @@ def create_app() -> gr.Blocks:
                 return "⚠️ Please create a project first.", "", "", build_status_header(None), gr.update()
 
             try:
-                narrs = NarrationStudio.generate_project_narrations(p_id, style=style, language=lang)
+                project = ProjectStorage.get_project(p_id)
+                p_model = project.get("settings", {}).get("model") if project else None
+                chosen_model = p_model or AppConfig.get_active_model()
+                narrs = NarrationStudio.generate_project_narrations(p_id, style=style, language=lang, model_name=chosen_model)
                 first_script = narrs[0]["current_script"] if narrs else ""
                 words = len(first_script.split())
                 dur_est = max(5, int(words / 2.3))
@@ -559,7 +565,10 @@ def create_app() -> gr.Blocks:
             slide_num = int(slide_choice.replace("Slide ", "").strip())
 
             try:
-                res = ScriptEditor.apply_conversational_edit(p_id, slide_num, instruction)
+                project = ProjectStorage.get_project(p_id)
+                p_model = project.get("settings", {}).get("model") if project else None
+                chosen_model = p_model or AppConfig.get_active_model()
+                res = ScriptEditor.apply_conversational_edit(p_id, slide_num, instruction, model_name=chosen_model)
                 versions = res.get("versions", [])
                 table = [[v["version_number"], v["instruction"], v["created_at"]] for v in versions]
                 return res["original_script"], res["revised_script"], table, "✅ Applied edit successfully!"
@@ -732,11 +741,16 @@ def create_app() -> gr.Blocks:
             res = GeminiService.test_connection(api_key=key)
             status_text = f"**Status:** {'🟢 SUCCESS' if res['success'] else '🔴 FAILED'}\n\n{res['message']}"
             models = res.get("models", AppConfig.DEFAULT_FLASH_MODELS)
-            return status_text, gr.update(choices=models, value=models[0] if models else None), build_status_header(None)
+            active_m = AppConfig.get_active_model()
+            if active_m not in models:
+                models = [active_m] + models
+            return status_text, gr.update(choices=models, value=active_m), build_status_header(None)
 
         test_key_btn.click(fn=handle_test_key, inputs=api_key_box, outputs=[api_test_status, model_dropdown, status_bar])
 
         def handle_set_model(m):
+            if not m or not m.strip():
+                return "⚠️ Please select a valid model.", build_status_header(None)
             AppConfig.set_active_model(m)
             return f"✅ Active model updated to '{m}'.", build_status_header(None)
 

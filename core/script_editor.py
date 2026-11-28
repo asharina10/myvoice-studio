@@ -5,6 +5,7 @@ with checkpointed version history, undo capability, and final narration approval
 """
 
 from typing import Any, Dict, List, Optional
+from core.config import AppConfig
 from core.gemini_client import GeminiService
 from core.storage import ProjectStorage
 
@@ -47,6 +48,7 @@ class ScriptEditor:
         settings = project.get("settings", {})
         style = settings.get("teaching_style", "Friendly Teacher")
         language = settings.get("language", "English")
+        chosen_model = model_name or settings.get("model") or AppConfig.get_active_model()
 
         # Refine script using Gemini
         revised_script = GeminiService.edit_script_conversational(
@@ -55,7 +57,7 @@ class ScriptEditor:
             slide_info=target_slide,
             style=style,
             language=language,
-            model_name=model_name,
+            model_name=chosen_model,
         )
 
         # Record in database with version history

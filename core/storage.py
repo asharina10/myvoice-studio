@@ -4,6 +4,7 @@ SQLite database + structured filesystem persistence across restarts.
 """
 
 import json
+import shutil
 import sqlite3
 import uuid
 from datetime import datetime
@@ -178,10 +179,15 @@ class ProjectStorage:
 
     @staticmethod
     def delete_project(project_id: str) -> bool:
-        """Deletes a project record and all associated database entries."""
+        """Deletes a project record and its associated directory and database entries."""
         with get_db_connection() as conn:
             cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
-            return cur.rowcount > 0
+            if cur.rowcount > 0:
+                p_dir = PROJECTS_DIR / project_id
+                if p_dir.exists():
+                    shutil.rmtree(p_dir, ignore_errors=True)
+                return True
+            return False
 
     # Slide storage
     @staticmethod

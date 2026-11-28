@@ -5,6 +5,7 @@ across English, Tamil, Tanglish, and other supported languages.
 """
 
 from typing import Any, Dict, List, Optional
+from core.config import AppConfig
 from core.gemini_client import GeminiService
 from core.storage import ProjectStorage
 
@@ -34,6 +35,7 @@ class NarrationStudio:
         chosen_style = style or settings.get("teaching_style", "Friendly Teacher")
         chosen_language = language or settings.get("language", "English")
         duration_minutes = settings.get("duration_minutes", 3)
+        chosen_model = model_name or settings.get("model") or AppConfig.get_active_model()
 
         total_slides = len(slides)
         # Allocate speaking seconds per slide (e.g. 180s total / 6 slides = 30s each)
@@ -53,7 +55,7 @@ class NarrationStudio:
                 language=chosen_language,
                 target_seconds_per_slide=target_seconds,
                 previous_narration=previous_script if previous_script else None,
-                model_name=model_name,
+                model_name=chosen_model,
             )
             narrations_to_save.append({
                 "slide_number": slide_num,
@@ -90,6 +92,7 @@ class NarrationStudio:
         chosen_language = language or settings.get("language", "English")
         duration_minutes = settings.get("duration_minutes", 3)
         target_seconds = max(15, int((duration_minutes * 60) / max(1, len(slides))))
+        chosen_model = model_name or settings.get("model") or AppConfig.get_active_model()
 
         # Look up previous slide script if available
         narrations = ProjectStorage.get_narrations(project_id)
@@ -104,7 +107,7 @@ class NarrationStudio:
             language=chosen_language,
             target_seconds_per_slide=target_seconds,
             previous_narration=prev_narr,
-            model_name=model_name,
+            model_name=chosen_model,
         )
 
         ProjectStorage.update_single_narration(

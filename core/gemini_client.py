@@ -36,6 +36,88 @@ PREFERRED_ACTIVE_MODELS = [
 ]
 
 
+class QuotaCooldown:
+    """Manages rate-limit cooldown across all Gemini API calls to prevent repeated 429 errors.
+    
+    Google AI Studio free tier enforces RPM/RPD rate limits at the API key level.
+    When a 429 is hit, this manager prevents further network calls until the retry
+    window has passed, protecting the user's quota.
+    """
+
+    _cooldown_until: float = 0.0
+    _last_retry_delay: float = 0.0
+    _last_reason: str = ""
+
+    @classmethod
+    def trigger(cls, delay_seconds: float, reason: str = "") -> None:
+        """Activates a cooldown window for delay_seconds."""
+        cls._last_retry_delay = float(delay_seconds)
+        cls._cooldown_until = max(cls._cooldown_until, time.time() + float(delay_seconds))
+        cls._last_reason = reason or "Gemini API Quota Exhausted (429 RESOURCE_EXHAUSTED)"
+        logger.warning(
+            f"QuotaCooldown triggered: cooling down for {delay_seconds:.1f}s until {cls._cooldown_until:.1f}. Reason: {cls._last_reason}"
+        )
+
+    @classmethod
+    def is_active(cls) -> Tuple[bool, int, str]:
+        """Returns (is_active, remaining_seconds, reason)."""
+        now = time.time()
+        if now < cls._cooldown_until:
+            remaining = max(1, int(cls._cooldown_until - now))
+            return True, remaining, cls._last_reason
+        return False, 0, ""
+
+    @classmethod
+    def get_friendly_message(cls) -> str:
+        """Formats a helpful, friendly rate limit message with Google's retry delay."""
+        active, remaining, _ = cls.is_active()
+        if active:
+            return (
+                f"⏳ Gemini API Quota Limit Exceeded (429 RESOURCE_EXHAUSTED).\n"
+                f"Google AI Studio rate limit is active. Please wait {remaining}s before retrying (quota cooldown).\n"
+                f"💡 Note: Non-Gemini features (PowerPoint editing, Voice profiles, Audio synthesis, Video rendering) continue working without interruption."
+            )
+        return ""
+
+    @classmethod
+    def reset(cls) -> None:
+        """Resets the cooldown state."""
+        cls._cooldown_until = 0.0
+        cls._last_retry_delay = 0.0
+        cls._last_reason = ""
+
+
+def _parse_retry_delay(error_msg: str, default_delay: float = 30.0) -> float:
+    """Parses Google's retry delay from a 429 RESOURCE_EXHAUSTED error string."""
+    patterns = [
+        r"retry\s+(?:in|after)?\s*(\d+(?:\.\d+)?)\s*s",
+        r"retry\s+after\s*(\d+(?:\.\d+)?)\s*second",
+        r"reset\s+in\s*(\d+(?:\.\d+)?)\s*s",
+        r"(\d+(?:\.\d+)?)\s*seconds",
+    ]
+    for pattern in patterns:
+        m = re.search(pattern, str(error_msg), re.IGNORECASE)
+        if m:
+            try:
+                val = float(m.group(1))
+                if val > 0:
+                    return min(val, 120.0)
+            except (ValueError, TypeError):
+                pass
+    return default_delay
+
+
+def _is_429_error(err: Exception) -> bool:
+    """Checks whether an exception indicates HTTP 429 RESOURCE_EXHAUSTED."""
+    err_str = str(err)
+    if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+        return True
+    code = getattr(err, "code", None)
+    if code == 429:
+        return True
+    return False
+
+
 def get_genai_client(api_key: Optional[str] = None) -> genai.Client:
     """Returns an authenticated GenAI Client using the provided or configured API key."""
     key = api_key or AppConfig.get_api_key()
@@ -50,6 +132,16 @@ class GeminiService:
     @classmethod
     def test_connection(cls, api_key: Optional[str] = None, model_name: Optional[str] = None) -> Dict[str, Any]:
         """Tests connectivity to the Gemini API, checks quota, and retrieves verified available models."""
+        # 1. Check rate-limit cooldown
+        active, remaining, reason = QuotaCooldown.is_active()
+        if active:
+            return {
+                "success": False,
+                "message": QuotaCooldown.get_friendly_message(),
+                "models": AppConfig.DEFAULT_FLASH_MODELS,
+                "active_model": AppConfig.get_active_model(),
+            }
+
         target_key = (api_key if api_key is not None else AppConfig.get_api_key()).strip()
         if not target_key:
             return {
@@ -60,10 +152,8 @@ class GeminiService:
             }
 
         target_model = (model_name or AppConfig.get_active_model()).replace("models/", "").strip()
-        # If target model is deprecated, default immediately to gemini-3.8-flash
         if target_model in DEPRECATED_MODELS:
             target_model = "gemini-3.8-flash"
-            AppConfig.set_active_model(target_model)
 
         try:
             client = genai.Client(api_key=target_key)
@@ -71,36 +161,36 @@ class GeminiService:
             # Discover available models dynamically
             available_models = cls.discover_models(client=client)
 
-            # If target model is not in available models and available models exist, pick the first
-            if available_models and target_model not in available_models:
-                target_model = available_models[0]
-                AppConfig.set_active_model(target_model)
-
             # Verify with an actual generation request
             verified_model, reply = cls._verify_model_connectivity(client, target_model, available_models)
-            if verified_model != target_model:
-                AppConfig.set_active_model(verified_model)
+
+            # Preserve the configured model; do not silently rewrite user configuration!
+            configured_model = AppConfig.get_active_model()
+            models_list = available_models if available_models else AppConfig.DEFAULT_FLASH_MODELS
+            if configured_model not in models_list:
+                models_list = [configured_model] + models_list
 
             return {
                 "success": True,
-                "message": f"Connected successfully to Gemini! Verified with '{verified_model}'.",
-                "models": available_models if available_models else AppConfig.DEFAULT_FLASH_MODELS,
-                "active_model": verified_model,
+                "message": f"Connected successfully to Gemini! Verified response with '{verified_model}'.",
+                "models": models_list,
+                "active_model": configured_model,
                 "reply": reply,
             }
 
         except ClientError as e:
             err_msg = str(e)
-            if "404" in err_msg or "NOT_FOUND" in err_msg:
-                friendly = f"Model '{target_model}' is no longer available. Google recommends 'gemini-3.8-flash'. Switched automatically."
-                AppConfig.set_active_model("gemini-3.8-flash")
+            if _is_429_error(e):
+                delay = _parse_retry_delay(err_msg)
+                QuotaCooldown.trigger(delay, err_msg)
+                friendly = QuotaCooldown.get_friendly_message()
+            elif "404" in err_msg or "NOT_FOUND" in err_msg:
+                friendly = f"Model '{target_model}' is no longer available. Google recommends 'gemini-3.8-flash'."
             elif "401" in err_msg or "403" in err_msg or "API_KEY_INVALID" in err_msg:
                 friendly = "Invalid API Key. Please verify your Gemini API key from Google AI Studio."
-            elif "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
-                friendly = "Quota limit reached for this API key. Try switching to gemini-3.5-flash or check your billing quota."
             else:
                 friendly = f"Gemini Client Error: {err_msg}"
-            return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": target_model}
+            return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": AppConfig.get_active_model()}
 
         except ServerError as e:
             err_msg = str(e)
@@ -108,19 +198,26 @@ class GeminiService:
                 friendly = f"Model '{target_model}' is currently experiencing a temporary demand spike (503). Automatic fallback to alternative flash models is enabled."
             else:
                 friendly = f"Gemini Server Error (5xx): {err_msg}"
-            return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": target_model}
+            return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": AppConfig.get_active_model()}
 
         except Exception as e:
+            if _is_429_error(e):
+                delay = _parse_retry_delay(str(e))
+                QuotaCooldown.trigger(delay, str(e))
+                friendly = QuotaCooldown.get_friendly_message()
+            else:
+                friendly = f"Connection failed: {str(e)}"
             return {
                 "success": False,
-                "message": f"Connection failed: {str(e)}",
+                "message": friendly,
                 "models": AppConfig.DEFAULT_FLASH_MODELS,
-                "active_model": target_model,
+                "active_model": AppConfig.get_active_model(),
             }
 
     @classmethod
     def _verify_model_connectivity(cls, client: genai.Client, primary_model: str, available_models: List[str]) -> Tuple[str, str]:
-        """Tries primary model; if 404 or 503 occurs, tries other available candidates."""
+        """Tries primary model; if 404 or 503 occurs, tries other available candidates.
+        If 429 occurs, immediately triggers cooldown and stops candidate iteration."""
         candidates = [primary_model] + [m for m in available_models if m != primary_model]
         last_error = None
 
@@ -137,6 +234,11 @@ class GeminiService:
                 return cand, reply
             except Exception as e:
                 last_error = e
+                if _is_429_error(e):
+                    delay = _parse_retry_delay(str(e))
+                    QuotaCooldown.trigger(delay, str(e))
+                    logger.warning(f"Verification of {cand} hit 429 RESOURCE_EXHAUSTED. Halting candidate verification.")
+                    raise e
                 logger.warning(f"Verification of {cand} failed: {e}. Trying next candidate...")
 
         if last_error:
@@ -195,13 +297,33 @@ class GeminiService:
 
             return AppConfig.DEFAULT_FLASH_MODELS
 
+        except (ClientError, APIError) as e:
+            err_str = str(e)
+            if _is_429_error(e) or any(x in err_str for x in ["401", "403", "API_KEY_INVALID", "PERMISSION_DENIED"]):
+                raise e
+            logger.warning(f"Could not discover models dynamically: {e}")
+            return AppConfig.DEFAULT_FLASH_MODELS
         except Exception as e:
+            err_str = str(e)
+            if _is_429_error(e) or any(x in err_str for x in ["401", "403", "API_KEY_INVALID", "PERMISSION_DENIED"]):
+                raise e
             logger.warning(f"Could not discover models dynamically: {e}")
             return AppConfig.DEFAULT_FLASH_MODELS
 
     @classmethod
     def _execute_with_fallback(cls, client: genai.Client, primary_model: str, call_fn) -> Any:
-        """Executes a generation call with automatic fallback if primary model returns 404 or 503."""
+        """Executes a generation call with automatic fallback if primary model returns 404 or 503.
+        
+        Strict 429 Guarantee:
+        If HTTP 429 RESOURCE_EXHAUSTED is encountered, does NOT cascade to other models
+        because Google AI Studio quota is shared across the entire API key.
+        Activates QuotaCooldown immediately and raises friendly message.
+        """
+        # First check if active rate limit cooldown applies
+        active, remaining, reason = QuotaCooldown.is_active()
+        if active:
+            raise RuntimeError(QuotaCooldown.get_friendly_message())
+
         # Candidates list
         clean_primary = primary_model.replace("models/", "").strip()
         candidates = [clean_primary]
@@ -217,6 +339,18 @@ class GeminiService:
             except (ServerError, ClientError) as e:
                 err_str = str(e)
                 last_error = e
+
+                # 429 RESOURCE_EXHAUSTED: Shared quota reached! Stop all retries immediately!
+                if _is_429_error(e):
+                    delay = _parse_retry_delay(err_str)
+                    QuotaCooldown.trigger(delay, err_str)
+                    msg = QuotaCooldown.get_friendly_message()
+                    logger.warning(
+                        f"429 RESOURCE_EXHAUSTED encountered on '{model}'. Shared quota exhausted. "
+                        f"Halting all model fallbacks to preserve API key. Cooldown: {delay}s."
+                    )
+                    raise RuntimeError(msg) from e
+
                 # If 503 (demand spike) or 404 (not found), try next model
                 if "503" in err_str or "404" in err_str or "UNAVAILABLE" in err_str or "NOT_FOUND" in err_str:
                     logger.warning(f"Model '{model}' returned 503/404 ({err_str[:80]}). Attempting failover...")
@@ -225,6 +359,10 @@ class GeminiService:
                         continue
                 raise e
             except Exception as e:
+                if _is_429_error(e):
+                    delay = _parse_retry_delay(str(e))
+                    QuotaCooldown.trigger(delay, str(e))
+                    raise RuntimeError(QuotaCooldown.get_friendly_message()) from e
                 last_error = e
                 raise e
 
@@ -245,6 +383,16 @@ class GeminiService:
         model_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Generates structured presentation content for PowerPoint using Gemini."""
+        if not topic or not topic.strip():
+            raise ValueError("Topic name cannot be empty.")
+
+        num_slides = max(1, min(15, int(num_slides)))
+        target_duration_minutes = max(1, min(60, int(target_duration_minutes)))
+
+        active, remaining, _ = QuotaCooldown.is_active()
+        if active:
+            raise RuntimeError(QuotaCooldown.get_friendly_message())
+
         client = get_genai_client()
         active_model = (model_name or AppConfig.get_active_model()).replace("models/", "")
         if active_model in DEPRECATED_MODELS:
@@ -320,13 +468,25 @@ Output JSON format:
             if raw_text.endswith("```"):
                 raw_text = raw_text[:-3]
 
-            data = json.loads(raw_text.strip())
+            raw_text = raw_text.strip()
+            try:
+                data = json.loads(raw_text)
+            except json.JSONDecodeError:
+                # Robust regex extraction of JSON object block if surrounded by prose
+                match = re.search(r"(\{[\s\S]*\})", raw_text)
+                if match:
+                    data = json.loads(match.group(1))
+                else:
+                    raise ValueError("Model output did not contain valid JSON.")
+
             if "slides" not in data or not isinstance(data["slides"], list):
                 raise ValueError("Model output did not contain a valid 'slides' list.")
 
             return data
 
         except Exception as e:
+            if "⏳" in str(e):
+                raise e
             logger.error(f"Failed to generate presentation content: {e}")
             raise RuntimeError(f"Error generating presentation with {active_model}: {str(e)}")
 
@@ -344,6 +504,10 @@ Output JSON format:
         model_name: Optional[str] = None,
     ) -> str:
         """Generates conversational, spoken teaching narration for a specific slide."""
+        active, remaining, _ = QuotaCooldown.is_active()
+        if active:
+            raise RuntimeError(QuotaCooldown.get_friendly_message())
+
         client = get_genai_client()
         active_model = (model_name or AppConfig.get_active_model()).replace("models/", "")
         if active_model in DEPRECATED_MODELS:
@@ -409,6 +573,10 @@ Rules:
         model_name: Optional[str] = None,
     ) -> str:
         """Applies conversational edits to an existing narration script based on user feedback."""
+        active, remaining, _ = QuotaCooldown.is_active()
+        if active:
+            raise RuntimeError(QuotaCooldown.get_friendly_message())
+
         client = get_genai_client()
         active_model = (model_name or AppConfig.get_active_model()).replace("models/", "")
         if active_model in DEPRECATED_MODELS:

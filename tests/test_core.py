@@ -8,7 +8,8 @@ import pytest
 from unittest.mock import MagicMock, patch
 from core.config import AppConfig
 from core.storage import ProjectStorage, get_db_connection
-from core.gemini_client import GeminiService
+from core.gemini_client import GeminiService, QuotaCooldown, _parse_retry_delay, _is_429_error
+from google.genai.errors import ClientError, ServerError
 
 
 def test_app_config_defaults():
@@ -163,3 +164,94 @@ def test_gemini_test_connection_mock_success(mock_client_class):
     assert res["success"] is True
     assert "Connected successfully" in res["message"]
     assert "gemini-3.8-flash" in res["models"]
+
+
+def test_quota_cooldown_lifecycle():
+    QuotaCooldown.reset()
+    assert QuotaCooldown.is_active() == (False, 0, "")
+    assert QuotaCooldown.get_friendly_message() == ""
+
+    # Trigger cooldown for 45s
+    QuotaCooldown.trigger(45.0, "RESOURCE_EXHAUSTED")
+    active, remaining, reason = QuotaCooldown.is_active()
+    assert active is True
+    assert remaining > 0
+    assert "RESOURCE_EXHAUSTED" in reason
+
+    msg = QuotaCooldown.get_friendly_message()
+    assert "429 RESOURCE_EXHAUSTED" in msg
+    assert "Please wait" in msg
+
+    # Reset
+    QuotaCooldown.reset()
+    assert QuotaCooldown.is_active()[0] is False
+
+
+def test_parse_retry_delay():
+    assert _parse_retry_delay("Please retry in 32s") == 32.0
+    assert _parse_retry_delay("Please retry after 15 seconds") == 15.0
+    assert _parse_retry_delay("reset in 45.5s") == 45.5
+    assert _parse_retry_delay("Generic error without timing") == 30.0
+
+
+def test_gemini_fallback_no_cascade_on_429():
+    """Verify that a 429 error stops immediately and does NOT try other models."""
+    QuotaCooldown.reset()
+    mock_client = MagicMock()
+    mock_call = MagicMock()
+    # Raise 429 ClientError
+    err = ClientError(429, {"error": {"message": "429 RESOURCE_EXHAUSTED: Quota exceeded for project. Please retry in 20s.", "status": "RESOURCE_EXHAUSTED"}})
+    mock_call.side_effect = err
+
+    with pytest.raises(RuntimeError) as exc_info:
+        GeminiService._execute_with_fallback(mock_client, "gemini-3.8-flash", mock_call)
+
+    # Must be friendly message
+    assert "429 RESOURCE_EXHAUSTED" in str(exc_info.value)
+    assert "before retrying" in str(exc_info.value)
+
+    # STRICT GUARANTEE: Must have been called exactly ONCE (no cascade to 3.7, 3.6, 3.5)
+    assert mock_call.call_count == 1
+
+    # Cooldown must now be active
+    assert QuotaCooldown.is_active()[0] is True
+    QuotaCooldown.reset()
+
+
+@patch("core.gemini_client.genai.Client")
+def test_gemini_test_connection_preserves_configured_model(mock_client_class):
+    """Verify that test_connection does not overwrite user's configured model."""
+    QuotaCooldown.reset()
+    orig = AppConfig.get_active_model()
+    try:
+        AppConfig.set_active_model("gemini-3.8-flash")
+        mock_instance = MagicMock()
+        mock_client_class.return_value = mock_instance
+
+        m1 = MagicMock()
+        m1.name = "models/gemini-3.7-flash"
+        m1.supported_actions = ["generateContent"]
+        mock_instance.models.list.return_value = [m1]
+
+        gen_resp = MagicMock()
+        gen_resp.text = "OK"
+        mock_instance.models.generate_content.return_value = gen_resp
+
+        res = GeminiService.test_connection(api_key="mock_key")
+        assert res["success"] is True
+        # AppConfig must still be gemini-3.8-flash!
+        assert AppConfig.get_active_model() == "gemini-3.8-flash"
+    finally:
+        AppConfig.set_active_model(orig)
+
+
+def test_app_config_model_persistence():
+    orig = AppConfig.get_active_model()
+    try:
+        AppConfig.set_active_model("gemini-3.7-flash")
+        assert AppConfig.get_active_model() == "gemini-3.7-flash"
+        AppConfig.set_active_model("gemini-3.8-flash")
+        assert AppConfig.get_active_model() == "gemini-3.8-flash"
+    finally:
+        AppConfig.set_active_model(orig)
+

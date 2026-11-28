@@ -48,3 +48,5 @@ Thumbs.db
 .idea/
 verify_real_api_and_ppt.py
 test_actual_api.py
+*backup*.py
+*_backup.py

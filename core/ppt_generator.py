@@ -469,19 +469,22 @@ class PowerPointGenerator:
 
         y = 280
         for bp in info.get("bullet_points", []):
-            # Simple text wrap
             words = bp.split()
             line = ""
+            is_first_line = True
             for word in words:
                 if len(line + " " + word) > 48:
-                    draw.text((120, y), f"• {line.strip()}", fill=theme["pil_text"], font=b_font)
-                    y += 40
+                    prefix = "• " if is_first_line else "   "
+                    draw.text((120, y), f"{prefix}{line.strip()}", fill=theme["pil_text"], font=b_font)
+                    is_first_line = False
+                    y += 38
                     line = word
                 else:
                     line += " " + word
             if line:
-                draw.text((120, y), f"• {line.strip()}", fill=theme["pil_text"], font=b_font)
-                y += 50
+                prefix = "• " if is_first_line else "   "
+                draw.text((120, y), f"{prefix}{line.strip()}", fill=theme["pil_text"], font=b_font)
+                y += 48
 
         if info.get("explanation"):
             draw.text((120, 780), "Core Insight:", fill=theme["pil_secondary"], font=bd_font)
