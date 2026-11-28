@@ -7,6 +7,8 @@ technical evaluation of TTS/cloning models, and neural speech synthesis.
 import asyncio
 import os
 import shutil
+import subprocess
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -34,7 +36,29 @@ class AudioValidator:
             }
 
         try:
-            data, sr = sf.read(str(p))
+            try:
+                data, sr = sf.read(str(p))
+            except Exception as read_err:
+                # Attempt ffmpeg conversion if direct soundfile read fails (e.g. webm/mp4 container)
+                ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+                try:
+                    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                        conv_wav = tf.name
+                    subprocess.run(
+                        [ffmpeg_bin, "-y", "-i", str(p), "-ar", "24000", "-ac", "1", conv_wav],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=True,
+                        timeout=10,
+                    )
+                    data, sr = sf.read(conv_wav)
+                    try:
+                        os.unlink(conv_wav)
+                    except Exception:
+                        pass
+                except Exception:
+                    raise read_err
+
             # Convert stereo to mono
             if data.ndim > 1:
                 data = np.mean(data, axis=1)
@@ -205,7 +229,28 @@ class VoiceProfileManager:
         dest_path = VOICE_PROFILES_DIR / dest_filename
 
         # Read, convert to mono 24kHz float32, and save normalized
-        data, sr = sf.read(source_audio_path)
+        try:
+            data, sr = sf.read(source_audio_path)
+        except Exception as read_err:
+            ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+            try:
+                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                    conv_wav = tf.name
+                subprocess.run(
+                    [ffmpeg_bin, "-y", "-i", str(source_audio_path), "-ar", "24000", "-ac", "1", conv_wav],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    timeout=10,
+                )
+                data, sr = sf.read(conv_wav)
+                try:
+                    os.unlink(conv_wav)
+                except Exception:
+                    pass
+            except Exception:
+                raise read_err
+
         if data.ndim > 1:
             data = np.mean(data, axis=1)
 

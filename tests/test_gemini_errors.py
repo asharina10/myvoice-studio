@@ -194,3 +194,94 @@ def test_select_and_save_active_model():
         assert AppConfig.get_active_model() == "gemini-3.1-flash-lite"
     finally:
         AppConfig.set_active_model(orig)
+
+
+def test_gemini_503_fallback_limited_to_one_alternate():
+    """Verify fallback is strictly capped at one alternate model (max 2 attempts total)."""
+    QuotaCooldown.reset()
+    mock_client = MagicMock()
+    mock_call = MagicMock()
+
+    # Both primary and alternate fail with 503
+    mock_call.side_effect = [
+        ServerError(503, {"error": {"message": "Primary high demand", "status": "UNAVAILABLE"}}),
+        ServerError(503, {"error": {"message": "Alternate high demand", "status": "UNAVAILABLE"}}),
+        "Should not reach model 3",
+    ]
+
+    with pytest.raises(RuntimeError) as exc_info:
+        GeminiService._execute_with_fallback(
+            client=mock_client,
+            primary_model="gemini-3.8-flash",
+            call_fn=mock_call,
+            max_timeout_seconds=42.0,
+            max_fallbacks=1,
+        )
+
+    # Must have attempted exactly 2 models (primary + 1 alternate), not 3+
+    assert mock_call.call_count == 2
+    assert "503" in str(exc_info.value) or "temporarily unavailable" in str(exc_info.value).lower()
+
+
+def test_gemini_overall_deadline_stops_retries():
+    """Verify that when time budget is exhausted, retries halt immediately."""
+    QuotaCooldown.reset()
+    mock_client = MagicMock()
+    mock_call = MagicMock()
+
+    # Set tiny timeout budget (0.1s) so the deadline check triggers immediately
+    with pytest.raises((TimeoutError, RuntimeError)) as exc_info:
+        GeminiService._execute_with_fallback(
+            client=mock_client,
+            primary_model="gemini-3.8-flash",
+            call_fn=mock_call,
+            max_timeout_seconds=0.01,
+            max_fallbacks=1,
+        )
+
+    assert "budget" in str(exc_info.value).lower() or "timed out" in str(exc_info.value).lower()
+    assert mock_call.call_count == 0
+
+
+def test_gemini_generate_presentation_content_respects_requested_model():
+    """Verify generate_presentation_content uses the explicitly passed model_name."""
+    QuotaCooldown.reset()
+    with patch("core.gemini_client.get_genai_client") as mock_get_client:
+        mock_client = MagicMock()
+        mock_get_client.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.text = '{"topic": "Physics", "slides": [{"slide_number": 1, "title": "Intro", "bullet_points": ["A"]}]}'
+        mock_client.models.generate_content.return_value = mock_response
+
+        # Request gemini-3.5-flash-lite while default is gemini-3.8-flash
+        res = GeminiService.generate_presentation_content(
+            topic="Physics",
+            model_name="gemini-3.5-flash-lite",
+            api_key="valid_key",
+        )
+
+        assert res["topic"] == "Physics"
+        assert res["diagnostics"]["effective_model"] == "gemini-3.5-flash-lite"
+        assert res["diagnostics"]["requested_model"] == "gemini-3.5-flash-lite"
+        # Assert generate_content was called with gemini-3.5-flash-lite, NOT gemini-3.8-flash
+        mock_client.models.generate_content.assert_called_once()
+        assert mock_client.models.generate_content.call_args.kwargs["model"] == "gemini-3.5-flash-lite"
+
+
+def test_gemini_discontinued_model_rejected():
+    """Verify deprecated or invalid model names are rejected with ValueError."""
+    with pytest.raises(ValueError) as exc_info:
+        GeminiService.generate_presentation_content(
+            topic="Physics",
+            model_name="gemini-1.5-flash",
+            api_key="valid_key",
+        )
+    assert "discontinued" in str(exc_info.value).lower()
+
+    with pytest.raises(ValueError) as exc_info2:
+        GeminiService.generate_presentation_content(
+            topic="Physics",
+            model_name="unsupported-model-x",
+            api_key="valid_key",
+        )
+    assert "must begin with 'gemini-'" in str(exc_info2.value).lower()

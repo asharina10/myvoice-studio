@@ -278,6 +278,89 @@
         <span id="narration-stats" style="color: var(--muted); font-size: 13px;">Estimated Duration: ~0s | Word Count: 0 words</span>
       </div>
       <div id="narration-status" style="margin-top: 12px;"></div>
+
+      <!-- PROMINENT iOS VOICE MEMOS DIRECT MICROPHONE RECORDER -->
+      <div style="margin-top: 24px; border-top: 1px solid var(--card-border); padding-top: 20px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+          <div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="display: inline-block; width: 12px; height: 12px; background: #ef4444; border-radius: 50%; box-shadow: 0 0 10px #ef4444;"></span>
+              <h3 style="font-size: 16px; margin: 0; color: #f8fafc;">Voice Memos: Direct Microphone Recording</h3>
+            </div>
+            <p style="font-size: 13px; color: var(--muted); margin: 4px 0 0 0;">
+              Record your spoken teaching narration live with your microphone. Practice your slide delivery, save voice memos, or use as a voice profile sample.
+            </p>
+          </div>
+          <span id="rec-storage-badge" class="badge" style="background: rgba(14, 165, 233, 0.1); border-color: rgba(14, 165, 233, 0.3); color: #38bdf8;">
+            ☁️ Session Storage
+          </span>
+        </div>
+
+        <!-- RECORDER CONSOLE (iOS Voice Memos Style) -->
+        <div style="background: rgba(2, 6, 23, 0.85); border: 1px solid rgba(51, 65, 85, 0.7); border-radius: 12px; padding: 20px; text-align: center;">
+          <!-- Live Audio Visualizer Canvas -->
+          <canvas id="rec-visualizer" height="64" style="width: 100%; border-radius: 8px; background: #020617; display: block; margin-bottom: 12px;"></canvas>
+
+          <!-- Digital Timer -->
+          <div id="rec-timer" style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 36px; font-weight: 700; color: #f8fafc; letter-spacing: 2px; text-shadow: 0 0 14px rgba(255,255,255,0.1); margin-bottom: 6px;">
+            00:00.0
+          </div>
+
+          <!-- Status Indicator -->
+          <div id="rec-status-indicator" style="font-size: 13px; color: var(--muted); margin-bottom: 18px; display: flex; align-items: center; justify-content: center; gap: 8px;">
+            <span id="rec-pulse-dot" style="display: none; width: 8px; height: 8px; background: #ef4444; border-radius: 50%;"></span>
+            <span id="rec-status-text">Ready to record</span>
+          </div>
+
+          <!-- Controls -->
+          <div style="display: flex; justify-content: center; align-items: center; gap: 14px; flex-wrap: wrap;">
+            <button id="btn-start-record" class="btn-danger" onclick="handleStartMicRecording()" style="background: #ef4444; border: 2px solid rgba(255,255,255,0.3); color: white; font-weight: 700; font-size: 15px; padding: 12px 28px; border-radius: 9999px; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; transition: all 0.2s; box-shadow: 0 4px 14px rgba(239, 68, 68, 0.4);">
+              🔴 Record with Microphone
+            </button>
+            <button id="btn-pause-record" class="btn-secondary" onclick="handlePauseResumeMicRecording()" style="display: none; padding: 12px 22px; border-radius: 9999px; font-weight: 600;">
+              ⏸ Pause
+            </button>
+            <button id="btn-stop-record" class="btn-secondary" onclick="handleStopMicRecording()" style="display: none; padding: 12px 24px; border-radius: 9999px; font-weight: 600; background: #334155;">
+              ⏹ Done
+            </button>
+          </div>
+
+          <!-- Error Alert Container -->
+          <div id="rec-error-box" style="margin-top: 14px; display: none;"></div>
+        </div>
+
+        <!-- POST-RECORDING PREVIEW & ACTIONS -->
+        <div id="rec-preview-card" style="display: none; margin-top: 16px; background: rgba(15, 23, 42, 0.95); border: 1px solid var(--card-border); border-radius: 10px; padding: 16px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+            <h4 style="font-size: 14px; margin: 0; color: #38bdf8; display: flex; align-items: center; gap: 6px;">
+              🎧 Recording Playback & Options
+            </h4>
+            <span id="rec-duration-badge" style="font-size: 12px; color: var(--muted); background: rgba(30, 41, 59, 0.8); padding: 3px 8px; border-radius: 6px;">
+              Duration: 0.0s
+            </span>
+          </div>
+
+          <audio id="rec-audio-player" controls style="width: 100%; margin-bottom: 14px; border-radius: 8px;"></audio>
+
+          <div class="form-group" style="margin-bottom: 14px;">
+            <label style="font-size: 12px;">Recording Title (Rename)</label>
+            <input type="text" id="rec-title-input" value="Slide 1 Narration" style="font-weight: 600;" />
+          </div>
+
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <button class="btn-primary" onclick="handleSaveNarrationRecording()">💾 Save to Project Narration</button>
+            <button class="btn-secondary" onclick="handleDownloadNarrationAudio()">📥 Download Audio (.wav)</button>
+            <button class="btn-secondary" onclick="handleSendRecordingToVoiceProfile()" style="border-color: rgba(56, 189, 248, 0.4); color: #38bdf8;">🎤 Use as Voice Profile Sample</button>
+            <button class="btn-secondary" onclick="handleDiscardNarrationRecording()" style="color: #f43f5e; border-color: rgba(244, 63, 94, 0.3);">🗑️ Discard & Re-record</button>
+          </div>
+
+          <div id="rec-save-feedback" style="margin-top: 12px;"></div>
+
+          <div id="rec-storage-notice" style="margin-top: 12px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--card-border); padding-top: 10px;">
+            💡 <strong>Storage Notice:</strong> Serverless runtime storage is temporary for this browser session. Click <em>"Download Audio"</em> to permanently save a high-quality copy to your device.
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -317,20 +400,58 @@
       <div class="grid-2">
         <div>
           <div class="form-group">
-            <label>Upload Voice Recording (WAV or MP3)</label>
-            <input type="file" id="voice-upload-input" accept="audio/*" />
+            <label>Option A: Upload Voice Recording (WAV, MP3, or M4A)</label>
+            <input type="file" id="voice-upload-input" accept="audio/*" onchange="handleVoiceFileInputChanged()" />
           </div>
-          <button class="btn-primary" onclick="handleValidateAudioFile()">🔍 Validate Audio Quality & SNR</button>
+          <div class="form-group" style="margin-top: 8px;">
+            <label>Option B: Live Microphone Recording</label>
+            <button class="btn-secondary" onclick="handleSwitchToMicRecording()" style="width: 100%; border-color: rgba(239, 68, 68, 0.4); color: #f87171;">
+              🎙️ Record Live with Microphone in Narration Studio
+            </button>
+          </div>
+
+          <!-- Active Sample Preview Player -->
+          <div id="voice-sample-preview-box" style="display: none; margin-top: 12px; padding: 10px; background: rgba(15, 23, 42, 0.8); border: 1px solid var(--card-border); border-radius: 8px;">
+            <div style="font-size: 12px; font-weight: 600; color: #38bdf8; margin-bottom: 6px;">🎧 Active Voice Sample Preview</div>
+            <audio id="voice-sample-audio-player" controls style="width: 100%; margin-bottom: 6px;"></audio>
+            <div id="voice-sample-meta" style="font-size: 11px; color: var(--muted);">Ready for validation</div>
+          </div>
+
+          <button class="btn-primary" onclick="handleValidateAudioFile()" style="margin-top: 12px;">🔍 Validate Audio Quality & SNR</button>
           <div id="validation-report-container" style="margin-top: 14px;"></div>
+
+          <!-- Save Voice Profile Section -->
+          <div id="voice-profile-save-section" style="margin-top: 16px; padding: 14px; background: rgba(15, 23, 42, 0.9); border: 1px solid var(--card-border); border-radius: 8px;">
+            <h3 style="font-size: 14px; margin: 0 0 10px 0; color: #f8fafc;">💾 Register as Reusable Voice Profile</h3>
+            <div class="form-group">
+              <label style="font-size: 12px;">Voice Profile Name *</label>
+              <input type="text" id="voice-profile-name-input" placeholder="e.g. My Teaching Voice - Quiet Room" />
+            </div>
+            <div class="form-group">
+              <label style="font-size: 12px;">Notes / Tone Description</label>
+              <input type="text" id="voice-profile-notes-input" placeholder="e.g. Energetic classroom lecture tone" />
+            </div>
+            <button class="btn-primary" onclick="handleCreateVoiceProfile()">💾 Save Voice Profile</button>
+            <div id="voice-profile-save-status" style="margin-top: 8px;"></div>
+          </div>
         </div>
         <div>
           <h3 style="font-size: 15px; color: var(--secondary); margin-bottom: 8px;">Recording Quality Guidelines</h3>
           <ul style="font-size: 13px; color: #94a3b8; margin-left: 18px; line-height: 1.8;">
-            <li>Record in a quiet room with minimal echo.</li>
+            <li>Record in a quiet room with minimal background noise and echo.</li>
             <li>Keep microphone 3–5 inches from mouth.</li>
             <li>Speak continuously for 15–30 seconds.</li>
             <li>Avoid clipping by keeping mic gain moderate.</li>
           </ul>
+
+          <!-- Registered Profiles List Table -->
+          <div style="margin-top: 20px; border-top: 1px solid var(--card-border); padding-top: 14px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <h3 style="font-size: 14px; margin: 0; color: #f8fafc;">📁 Registered Voice Profiles</h3>
+              <button class="btn-secondary" onclick="loadVoiceProfilesList()" style="font-size: 12px; padding: 4px 10px;">🔄 Refresh</button>
+            </div>
+            <div id="voice-profiles-table-container" style="font-size: 13px;">Loading voice profiles...</div>
+          </div>
         </div>
       </div>
       <hr style="border: none; border-top: 1px solid var(--card-border); margin: 24px 0;" />
@@ -511,6 +632,21 @@
     let currentSlides = [];
     let currentNarrations = {};
     let sessionApiKey = "";
+
+    // Voice Memos & Recording state
+    let mediaRecorder = null;
+    let micStream = null;
+    let audioContext = null;
+    let analyserNode = null;
+    let animFrameId = null;
+    let recordedChunks = [];
+    let recStartTime = 0;
+    let recElapsedMs = 0;
+    let recTimerInterval = null;
+    let isRecordingPaused = false;
+    let activeRecordedBlob = null;
+    let activeRecordedBase64 = null;
+    let activeVoiceSampleBase64 = null;
 
     /**
      * Safely parses API responses, handling JSON, plain-text, and HTML error bodies.
@@ -722,6 +858,21 @@
           if (data.defaults.duration_minutes) document.getElementById('duration-min').value = data.defaults.duration_minutes;
           if (data.defaults.slide_count) document.getElementById('slides-cnt').value = data.defaults.slide_count;
         }
+
+        // Update recording cloud storage badge if configured
+        if (data.cloud_storage_enabled) {
+          const badge = document.getElementById('rec-storage-badge');
+          if (badge) {
+            badge.style.background = 'rgba(52, 211, 153, 0.1)';
+            badge.style.borderColor = 'rgba(52, 211, 153, 0.3)';
+            badge.style.color = '#34d399';
+            badge.innerText = '☁️ Cloud Storage (Persistent)';
+          }
+          const notice = document.getElementById('rec-storage-notice');
+          if (notice) {
+            notice.innerHTML = '☁️ <strong>Storage Status:</strong> Cloud object storage is active. Saved recordings will be securely uploaded to cloud storage.';
+          }
+        }
       } catch (err) {
         console.error("Error loading settings:", err);
       }
@@ -922,6 +1073,9 @@
       statusDiv.innerHTML = '<div class="alert alert-info">⏳ Generating presentation content with Gemini... Please wait.</div>';
 
       try {
+        const modelSelect = document.getElementById('settings-model-select');
+        const selectedModel = modelSelect ? modelSelect.value : '';
+
         const payload = {
           topic: topic,
           target_audience: document.getElementById('audience-select').value,
@@ -931,6 +1085,7 @@
           num_slides: document.getElementById('slides-cnt').value,
           target_duration_minutes: document.getElementById('duration-min').value,
           key_points: document.getElementById('keypoints-input').value,
+          model_name: selectedModel,
           api_key: sessionApiKey
         };
         const headers = { 'Content-Type': 'application/json' };
@@ -949,7 +1104,9 @@
 
         currentSlides = parsed.data.data.slides || [];
         renderSlides(currentSlides);
-        statusDiv.innerHTML = `<div class="alert alert-success">✅ Generated ${currentSlides.length} educational slides! Open Tab 2 to view.</div>`;
+        const diag = (parsed.data.data && parsed.data.data.diagnostics) || parsed.data.diagnostics || {};
+        const diagMsg = diag.effective_model ? ` (${diag.effective_model}${diag.elapsed_seconds ? ' in ' + diag.elapsed_seconds + 's' : ''})` : '';
+        statusDiv.innerHTML = `<div class="alert alert-success">✅ Generated ${currentSlides.length} educational slides${diagMsg}! Open Tab 2 to view.</div>`;
       } catch (err) {
         statusDiv.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
@@ -1004,6 +1161,8 @@
       status.innerHTML = '<div class="alert alert-info">⏳ Writing spoken teaching narration script...</div>';
 
       try {
+        const modelSelect = document.getElementById('settings-model-select');
+        const selectedModel = modelSelect ? modelSelect.value : '';
         const payload = {
           slide: slide,
           slide_number: slide.slide_number,
@@ -1011,6 +1170,7 @@
           topic: document.getElementById('topic-input').value,
           style: document.getElementById('style-select').value,
           language: document.getElementById('language-select').value,
+          model_name: selectedModel,
           api_key: sessionApiKey
         };
         const headers = { 'Content-Type': 'application/json' };
@@ -1059,11 +1219,14 @@
       status.innerHTML = '<div class="alert alert-info">⏳ Refining script with Gemini AI...</div>';
 
       try {
+        const modelSelect = document.getElementById('settings-model-select');
+        const selectedModel = modelSelect ? modelSelect.value : '';
         const payload = {
           current_script: orig,
           user_instruction: instruction,
           style: document.getElementById('style-select').value,
           language: document.getElementById('language-select').value,
+          model_name: selectedModel,
           api_key: sessionApiKey
         };
         const headers = { 'Content-Type': 'application/json' };
@@ -1255,56 +1418,564 @@
       }
     }
 
-    async function handleValidateAudioFile() {
-      const fileInput = document.getElementById('voice-upload-input');
-      const container = document.getElementById('validation-report-container');
-      if (!fileInput.files.length) {
-        alert("Please select an audio file first.");
+    /* ==============================================================
+       VOICE MEMOS: DIRECT MICROPHONE RECORDING & AUDIO UTILITIES
+       ============================================================== */
+
+    function formatTimeMs(ms) {
+      const totalSeconds = Math.floor(ms / 1000);
+      const minutes = Math.floor(totalSeconds / 60);
+      const seconds = totalSeconds % 60;
+      const tenths = Math.floor((ms % 1000) / 100);
+      const mStr = String(minutes).padStart(2, '0');
+      const sStr = String(seconds).padStart(2, '0');
+      return `${mStr}:${sStr}.${tenths}`;
+    }
+
+    /**
+     * Converts a Web Audio API AudioBuffer to a standard 16-bit PCM WAV Blob (24kHz Mono).
+     * Guaranteed 100% compatibility with soundfile.read(), scipy, and neural TTS without ffmpeg.
+     */
+    function audioBufferToWav(buffer, optSampleRate) {
+      optSampleRate = optSampleRate || 24000;
+      const inRate = buffer.sampleRate;
+      const inLength = buffer.length;
+      let mono;
+      if (buffer.numberOfChannels === 1) {
+        mono = buffer.getChannelData(0);
+      } else {
+        mono = new Float32Array(inLength);
+        const ch0 = buffer.getChannelData(0);
+        const ch1 = buffer.getChannelData(1);
+        for (let i = 0; i < inLength; i++) {
+          mono[i] = (ch0[i] + ch1[i]) / 2;
+        }
+      }
+
+      let outData;
+      let outRate = inRate;
+      if (inRate === optSampleRate) {
+        outData = mono;
+      } else {
+        outRate = optSampleRate;
+        const ratio = inRate / outRate;
+        const outLength = Math.round(inLength / ratio);
+        outData = new Float32Array(outLength);
+        for (let i = 0; i < outLength; i++) {
+          const inIdx = i * ratio;
+          const i0 = Math.floor(inIdx);
+          const i1 = Math.min(i0 + 1, inLength - 1);
+          const frac = inIdx - i0;
+          outData[i] = mono[i0] * (1 - frac) + mono[i1] * frac;
+        }
+      }
+
+      const dataByteCount = outData.length * 2;
+      const wavBuffer = new ArrayBuffer(44 + dataByteCount);
+      const view = new DataView(wavBuffer);
+
+      function writeStr(offset, str) {
+        for (let i = 0; i < str.length; i++) {
+          view.setUint8(offset + i, str.charCodeAt(i));
+        }
+      }
+
+      writeStr(0, 'RIFF');
+      view.setUint32(4, 36 + dataByteCount, true);
+      writeStr(8, 'WAVE');
+      writeStr(12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true); // PCM format
+      view.setUint16(22, 1, true); // Mono
+      view.setUint32(24, outRate, true);
+      view.setUint32(28, outRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, 'data');
+      view.setUint32(40, dataByteCount, true);
+
+      let offset = 44;
+      for (let i = 0; i < outData.length; i++) {
+        const s = Math.max(-1, Math.min(1, outData[i]));
+        const val = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        view.setInt16(offset, val, true);
+        offset += 2;
+      }
+
+      return new Blob([wavBuffer], { type: 'audio/wav' });
+    }
+
+    function drawVisualizer() {
+      const canvas = document.getElementById('rec-visualizer');
+      if (!canvas || !analyserNode) return;
+      const ctx = canvas.getContext('2d');
+      const bufferLength = analyserNode.frequencyBinCount;
+      const dataArray = new Uint8Array(bufferLength);
+
+      function renderFrame() {
+        animFrameId = requestAnimationFrame(renderFrame);
+        analyserNode.getByteFrequencyData(dataArray);
+
+        ctx.fillStyle = '#020617';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        const barCount = 36;
+        const barWidth = canvas.width / barCount;
+        let x = 0;
+        const step = Math.max(1, Math.floor(bufferLength / barCount));
+
+        for (let i = 0; i < barCount; i++) {
+          const val = dataArray[i * step] || 0;
+          const barHeight = Math.max(3, (val / 255) * (canvas.height - 8));
+
+          const gradient = ctx.createLinearGradient(0, canvas.height, 0, 0);
+          gradient.addColorStop(0, '#38bdf8');
+          gradient.addColorStop(0.7, '#f43f5e');
+          gradient.addColorStop(1, '#ef4444');
+
+          ctx.fillStyle = gradient;
+          ctx.fillRect(x, (canvas.height - barHeight) / 2, barWidth - 2, barHeight);
+          x += barWidth;
+        }
+      }
+      renderFrame();
+    }
+
+    function startRecTimer() {
+      if (recTimerInterval) clearInterval(recTimerInterval);
+      recTimerInterval = setInterval(() => {
+        if (!isRecordingPaused) {
+          recElapsedMs = Date.now() - recStartTime;
+          document.getElementById('rec-timer').innerText = formatTimeMs(recElapsedMs);
+        }
+      }, 100);
+    }
+
+    async function handleStartMicRecording() {
+      const errBox = document.getElementById('rec-error-box');
+      errBox.style.display = 'none';
+      errBox.innerHTML = '';
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        errBox.style.display = 'block';
+        errBox.innerHTML = '<div class="alert alert-error">❌ Microphone recording is not supported in this browser. Please use Chrome, Edge, Safari, or Firefox.</div>';
         return;
       }
 
-      const file = fileInput.files[0];
-
-      // Pre-upload payload check for Vercel's 4.5 MB serverless limit
-      if (file.size > 3.5 * 1024 * 1024) {
-        container.innerHTML = `
-          <div class="alert alert-error">
-            ⚠️ <strong>Audio file size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds serverless upload limit (3.5 MB).</strong><br>
-            Vercel serverless functions enforce a strict 4.5 MB total request payload limit.<br>
-            <em>Recommendation: Upload a clean 10–30 second voice sample in WAV or MP3 format (typically 300 KB – 1.5 MB).</em>
-          </div>`;
+      try {
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (err) {
+        errBox.style.display = 'block';
+        let msg = `Microphone access error: ${err.message}`;
+        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+          msg = 'Microphone permission denied. Please click the lock or camera icon in your browser address bar to allow microphone access.';
+        } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
+          msg = 'No microphone input device detected. Please connect a microphone or headset and try again.';
+        } else if (err.name === 'NotReadableError') {
+          msg = 'Microphone is currently in use by another application. Please close other recording apps.';
+        }
+        errBox.innerHTML = `<div class="alert alert-error">❌ ${msg}</div>`;
         return;
       }
 
-      container.innerHTML = '<div class="alert alert-info">⏳ Analyzing audio SNR, sample rate, and energy...</div>';
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        audioContext = new AudioCtx();
+        const sourceNode = audioContext.createMediaStreamSource(micStream);
+        analyserNode = audioContext.createAnalyser();
+        analyserNode.fftSize = 128;
+        sourceNode.connect(analyserNode);
+      } catch (e) {
+        console.warn("AudioContext visualizer init warning:", e);
+      }
 
-      const reader = new FileReader();
-      reader.onload = async function() {
-        try {
-          const res = await fetch('/api/validate-audio', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audio_base64: reader.result })
-          });
-          const parsed = await parseApiResponse(res);
-          if (parsed.ok && parsed.data && parsed.data.success) {
-            const v = parsed.data.validation;
-            container.innerHTML = `
-              <div class="card" style="background: #0f172a; margin-top: 10px;">
-                <h4 style="color: var(--secondary); margin-bottom: 8px;">Audio Quality Report: ${v.is_valid ? '🟢 VALID' : '🔴 INVALID'}</h4>
-                <p><strong>Duration:</strong> ${v.duration}s | <strong>Sample Rate:</strong> ${v.sample_rate} Hz</p>
-                <p><strong>Quality Score:</strong> <span style="color: #34d399;">${v.quality_score}%</span> | <strong>Clipping:</strong> ${v.clipping ? 'Yes (Lower mic gain)' : 'None'}</p>
-                <p style="margin-top: 6px; font-style: italic; color: #94a3b8;">${v.recommendation || ''}</p>
-              </div>
-            `;
-          } else {
-            container.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Audio validation failed.'}</div>`;
-          }
-        } catch (err) {
-          container.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
+      recordedChunks = [];
+      try {
+        mediaRecorder = new MediaRecorder(micStream);
+      } catch (e) {
+        errBox.style.display = 'block';
+        errBox.innerHTML = `<div class="alert alert-error">❌ MediaRecorder initialization error: ${e.message}</div>`;
+        return;
+      }
+
+      mediaRecorder.ondataavailable = function(e) {
+        if (e.data && e.data.size > 0) {
+          recordedChunks.push(e.data);
         }
       };
+
+      mediaRecorder.onstop = async function() {
+        if (animFrameId) cancelAnimationFrame(animFrameId);
+        if (micStream) {
+          micStream.getTracks().forEach(track => track.stop());
+        }
+
+        const rawBlob = new Blob(recordedChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+        if (recElapsedMs < 500 || rawBlob.size < 500) {
+          errBox.style.display = 'block';
+          errBox.innerHTML = '<div class="alert alert-error">⚠️ Recording was too short. Please speak for at least 1-2 seconds.</div>';
+          resetRecorderUI();
+          return;
+        }
+
+        // Convert to WAV via Web Audio API
+        let wavBlob = rawBlob;
+        try {
+          const arrayBuf = await rawBlob.arrayBuffer();
+          const tempCtx = new (window.AudioContext || window.webkitAudioContext)();
+          const decodedBuffer = await tempCtx.decodeAudioData(arrayBuf);
+          wavBlob = audioBufferToWav(decodedBuffer, 24000);
+          try { tempCtx.close(); } catch (_) {}
+        } catch (convErr) {
+          console.warn("Could not transcode to WAV in browser, falling back to raw container:", convErr);
+          wavBlob = rawBlob;
+        }
+
+        activeRecordedBlob = wavBlob;
+        const reader = new FileReader();
+        reader.onloadend = function() {
+          activeRecordedBase64 = reader.result;
+          showRecordingPreview(wavBlob, recElapsedMs);
+        };
+        reader.readAsDataURL(wavBlob);
+      };
+
+      mediaRecorder.start(250);
+      recStartTime = Date.now();
+      recElapsedMs = 0;
+      isRecordingPaused = false;
+
+      // Update UI state
+      document.getElementById('btn-start-record').style.display = 'none';
+      document.getElementById('btn-pause-record').style.display = 'inline-block';
+      document.getElementById('btn-pause-record').innerText = '⏸ Pause';
+      document.getElementById('btn-stop-record').style.display = 'inline-block';
+      document.getElementById('rec-pulse-dot').style.display = 'inline-block';
+      document.getElementById('rec-status-text').innerText = 'Recording live...';
+      document.getElementById('rec-preview-card').style.display = 'none';
+
+      startRecTimer();
+      drawVisualizer();
+    }
+
+    function handlePauseResumeMicRecording() {
+      if (!mediaRecorder) return;
+      const pauseBtn = document.getElementById('btn-pause-record');
+      const statusText = document.getElementById('rec-status-text');
+      const pulseDot = document.getElementById('rec-pulse-dot');
+
+      if (!isRecordingPaused) {
+        mediaRecorder.pause();
+        isRecordingPaused = true;
+        pauseBtn.innerText = '▶️ Resume';
+        statusText.innerText = 'Paused';
+        pulseDot.style.background = '#eab308';
+      } else {
+        mediaRecorder.resume();
+        isRecordingPaused = false;
+        recStartTime = Date.now() - recElapsedMs;
+        pauseBtn.innerText = '⏸ Pause';
+        statusText.innerText = 'Recording live...';
+        pulseDot.style.background = '#ef4444';
+      }
+    }
+
+    function handleStopMicRecording() {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+      if (recTimerInterval) {
+        clearInterval(recTimerInterval);
+        recTimerInterval = null;
+      }
+      resetRecorderUI();
+    }
+
+    function resetRecorderUI() {
+      document.getElementById('btn-start-record').style.display = 'inline-flex';
+      document.getElementById('btn-pause-record').style.display = 'none';
+      document.getElementById('btn-stop-record').style.display = 'none';
+      document.getElementById('rec-pulse-dot').style.display = 'none';
+      document.getElementById('rec-status-text').innerText = 'Ready to record';
+    }
+
+    function showRecordingPreview(blob, durationMs) {
+      const previewCard = document.getElementById('rec-preview-card');
+      const audioPlayer = document.getElementById('rec-audio-player');
+      const durationBadge = document.getElementById('rec-duration-badge');
+      const titleInput = document.getElementById('rec-title-input');
+
+      const durSec = (durationMs / 1000).toFixed(1);
+      durationBadge.innerText = `Duration: ${durSec}s (${(blob.size / 1024).toFixed(1)} KB)`;
+
+      const selSlideIdx = parseInt(document.getElementById('narration-slide-select').value || '0');
+      titleInput.value = `Slide ${selSlideIdx + 1} Spoken Narration`;
+
+      const audioUrl = URL.createObjectURL(blob);
+      audioPlayer.src = audioUrl;
+      previewCard.style.display = 'block';
+      document.getElementById('rec-save-feedback').innerHTML = '';
+    }
+
+    async function handleSaveNarrationRecording() {
+      if (!activeRecordedBase64) {
+        alert("No active recording found. Please record with your microphone first.");
+        return;
+      }
+      const feedback = document.getElementById('rec-save-feedback');
+      feedback.innerHTML = '<div class="alert alert-info">⏳ Saving narration recording to project...</div>';
+
+      const title = document.getElementById('rec-title-input').value.trim() || 'Slide Narration';
+      const slideIdx = parseInt(document.getElementById('narration-slide-select').value || '0');
+
+      try {
+        const res = await fetch('/api/save-recording', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: title,
+            slide_number: slideIdx + 1,
+            audio_base64: activeRecordedBase64
+          })
+        });
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          const rec = parsed.data.recording;
+          const cloudMsg = rec.cloud_url ? ' Uploaded to Cloud Storage.' : (rec.storage_mode === 'local_disk' ? ' Saved to local disk.' : ' Saved temporarily for this session.');
+          feedback.innerHTML = `<div class="alert alert-success">✅ Narration recording saved successfully!${cloudMsg}</div>`;
+        } else {
+          feedback.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Failed to save recording.'}</div>`;
+        }
+      } catch (err) {
+        feedback.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
+      }
+    }
+
+    function handleDownloadNarrationAudio() {
+      if (!activeRecordedBlob) {
+        alert("No recorded audio to download. Please record something first.");
+        return;
+      }
+      const title = document.getElementById('rec-title-input').value.trim() || 'slide_narration';
+      const safeName = title.replace(/[^a-zA-Z0-9_-]/g, '_') + '.wav';
+      const url = URL.createObjectURL(activeRecordedBlob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = safeName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+
+    function handleSendRecordingToVoiceProfile() {
+      if (!activeRecordedBase64) {
+        alert("No recorded audio found. Please record with microphone first.");
+        return;
+      }
+      activeVoiceSampleBase64 = activeRecordedBase64;
+
+      const tabBtn = document.querySelectorAll('.tab-btn')[4];
+      if (tabBtn) {
+        tabBtn.click();
+      } else {
+        document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        document.getElementById('tab-voice').classList.add('active');
+      }
+
+      const samplePlayer = document.getElementById('voice-sample-audio-player');
+      const previewBox = document.getElementById('voice-sample-preview-box');
+      const metaText = document.getElementById('voice-sample-meta');
+      const nameInput = document.getElementById('voice-profile-name-input');
+
+      samplePlayer.src = URL.createObjectURL(activeRecordedBlob);
+      previewBox.style.display = 'block';
+      metaText.innerHTML = `🎙️ <strong>Imported from Narration Studio Voice Memo</strong> (${(recElapsedMs / 1000).toFixed(1)}s)`;
+      nameInput.value = `Voice Memo Profile (${new Date().toLocaleDateString()})`;
+      previewBox.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function handleDiscardNarrationRecording() {
+      if (confirm("Discard this voice memo recording and reset?")) {
+        activeRecordedBlob = null;
+        activeRecordedBase64 = null;
+        document.getElementById('rec-preview-card').style.display = 'none';
+        document.getElementById('rec-audio-player').src = '';
+        document.getElementById('rec-timer').innerText = '00:00.0';
+        document.getElementById('rec-save-feedback').innerHTML = '';
+        resetRecorderUI();
+      }
+    }
+
+    /* ==============================================================
+       VOICE PROFILES & AUDIO VALIDATION (TAB 5)
+       ============================================================== */
+
+    function handleSwitchToMicRecording() {
+      const tabBtn = document.querySelectorAll('.tab-btn')[2];
+      if (tabBtn) {
+        tabBtn.click();
+      } else {
+        document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
+        document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+        document.getElementById('tab-narration').classList.add('active');
+      }
+      const recConsole = document.getElementById('rec-timer');
+      if (recConsole) recConsole.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function handleVoiceFileInputChanged() {
+      const fileInput = document.getElementById('voice-upload-input');
+      if (!fileInput.files.length) return;
+      const file = fileInput.files[0];
+      const previewBox = document.getElementById('voice-sample-preview-box');
+      const player = document.getElementById('voice-sample-audio-player');
+      const meta = document.getElementById('voice-sample-meta');
+
+      const reader = new FileReader();
+      reader.onload = function(e) {
+        activeVoiceSampleBase64 = e.target.result;
+        player.src = URL.createObjectURL(file);
+        previewBox.style.display = 'block';
+        meta.innerHTML = `📁 <strong>Selected File:</strong> ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+      };
       reader.readAsDataURL(file);
+    }
+
+    async function handleValidateAudioFile() {
+      const container = document.getElementById('validation-report-container');
+      let targetBase64 = activeVoiceSampleBase64;
+
+      if (!targetBase64) {
+        const fileInput = document.getElementById('voice-upload-input');
+        if (!fileInput.files.length) {
+          alert("Please upload an audio file or record a voice memo first.");
+          return;
+        }
+        const file = fileInput.files[0];
+        if (file.size > 3.5 * 1024 * 1024) {
+          container.innerHTML = `
+            <div class="alert alert-error">
+              ⚠️ <strong>Audio file size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds serverless upload limit (3.5 MB).</strong><br>
+              Vercel serverless functions enforce a strict 4.5 MB total request payload limit.<br>
+              <em>Recommendation: Upload a clean 10–30 second voice sample in WAV or MP3 format (typically 300 KB – 1.5 MB).</em>
+            </div>`;
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = async function() {
+          activeVoiceSampleBase64 = reader.result;
+          await doValidateAudio(reader.result);
+        };
+        reader.readAsDataURL(file);
+        return;
+      }
+
+      await doValidateAudio(targetBase64);
+    }
+
+    async function doValidateAudio(audioBase64) {
+      const container = document.getElementById('validation-report-container');
+      container.innerHTML = '<div class="alert alert-info">⏳ Analyzing audio SNR, sample rate, and energy...</div>';
+
+      try {
+        const res = await fetch('/api/validate-audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ audio_base64: audioBase64 })
+        });
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          const v = parsed.data.validation;
+          container.innerHTML = `
+            <div class="card" style="background: #0f172a; margin-top: 10px;">
+              <h4 style="color: var(--secondary); margin-bottom: 8px;">Audio Quality Report: ${v.is_valid ? '🟢 VALID' : '🔴 INVALID'}</h4>
+              <p><strong>Duration:</strong> ${v.duration}s | <strong>Sample Rate:</strong> ${v.sample_rate} Hz</p>
+              <p><strong>Quality Score:</strong> <span style="color: #34d399;">${v.quality_score}%</span> | <strong>Clipping:</strong> ${v.clipping ? 'Yes (Lower mic gain)' : 'None'}</p>
+              <p style="margin-top: 6px; font-style: italic; color: #94a3b8;">${v.recommendation || ''}</p>
+            </div>
+          `;
+        } else {
+          container.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Audio validation failed.'}</div>`;
+        }
+      } catch (err) {
+        container.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
+      }
+    }
+
+    async function handleCreateVoiceProfile() {
+      const name = document.getElementById('voice-profile-name-input').value.trim();
+      const notes = document.getElementById('voice-profile-notes-input').value.trim();
+      const statusBox = document.getElementById('voice-profile-save-status');
+
+      if (!name) {
+        alert("Please enter a voice profile name.");
+        return;
+      }
+      if (!activeVoiceSampleBase64) {
+        alert("Please upload an audio sample or record with your microphone first.");
+        return;
+      }
+
+      statusBox.innerHTML = '<div class="alert alert-info">⏳ Creating voice profile and extracting speaker embedding...</div>';
+
+      try {
+        const res = await fetch('/api/save-voice-profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: name,
+            notes: notes,
+            audio_base64: activeVoiceSampleBase64
+          })
+        });
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          statusBox.innerHTML = `<div class="alert alert-success">✅ Voice profile '<strong>${name}</strong>' saved successfully!</div>`;
+          loadVoiceProfilesList();
+        } else {
+          statusBox.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Failed to save voice profile.'}</div>`;
+        }
+      } catch (err) {
+        statusBox.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
+      }
+    }
+
+    async function loadVoiceProfilesList() {
+      const container = document.getElementById('voice-profiles-table-container');
+      if (!container) return;
+      try {
+        const res = await fetch('/api/list-voice-profiles');
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success && parsed.data.profiles && parsed.data.profiles.length) {
+          let html = '<table><thead><tr><th>Name</th><th>Duration</th><th>Score</th><th>Action</th></tr></thead><tbody>';
+          parsed.data.profiles.forEach(p => {
+            const dur = (p.duration || 0).toFixed(1);
+            const score = p.quality_score || 0;
+            html += `<tr><td><strong>${p.name}</strong></td><td>${dur}s</td><td><span style="color: #34d399;">${score}%</span></td><td><button class="btn-secondary" style="font-size: 11px; padding: 2px 6px;" onclick="handleDeleteVoiceProfile('${p.id}')">🗑️</button></td></tr>`;
+          });
+          html += '</tbody></table>';
+          container.innerHTML = html;
+        } else {
+          container.innerHTML = '<p style="color: var(--muted); margin: 6px 0;">No voice profiles registered yet. Record or upload a sample above.</p>';
+        }
+      } catch (err) {
+        container.innerHTML = '<p style="color: var(--muted);">Could not load voice profiles.</p>';
+      }
+    }
+
+    async function handleDeleteVoiceProfile(profileId) {
+      if (!confirm("Are you sure you want to delete this voice profile?")) return;
+      try {
+        await fetch('/api/delete-voice-profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profile_id: profileId })
+        });
+        loadVoiceProfilesList();
+      } catch (e) {
+        console.error("Error deleting voice profile:", e);
+      }
     }
 
     async function handleSaveCurrentProject() {
@@ -1389,11 +2060,12 @@
       }
     }
 
-    // Auto load diagnostics, settings, projects, and matrix
+    // Auto load diagnostics, settings, projects, voice profiles, and matrix
     loadHealth();
     loadSettings();
     loadVoiceMatrix();
     loadProjectsList();
+    loadVoiceProfilesList();
   </script>
 </body>
 </html>

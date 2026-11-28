@@ -207,6 +207,11 @@ def create_app() -> gr.Blocks:
                     with gr.Column(scale=1):
                         slide_context_display = gr.Markdown("### Slide Details\nGenerate slides to view context.")
                         narration_stats = gr.Markdown("**Estimated Duration:** 0s | **Word Count:** 0 words")
+                        slide_mic_recording = gr.Audio(
+                            label="🎙️ Record Narration with Microphone (Voice Memo)",
+                            sources=["microphone", "upload"],
+                            type="filepath",
+                        )
 
             # -------------------------------------------------------------
             # TAB 4: SCRIPT EDITOR

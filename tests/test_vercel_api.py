@@ -155,6 +155,71 @@ def test_vercel_api_save_list_delete_project():
     assert data_del["success"] is True
 
 
+def test_vercel_api_save_recording():
+    bio = io.BytesIO()
+    sr = 24000
+    t = np.linspace(0, 3.0, int(sr * 3.0), endpoint=False)
+    wave = (0.3 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+    sf.write(bio, wave, sr, format="WAV")
+    b64_audio = base64.b64encode(bio.getvalue()).decode("utf-8")
+
+    status, headers, data = run_wsgi_request(
+        "POST",
+        "/api/save-recording",
+        {
+            "title": "Slide 1 Intro Voice Memo",
+            "slide_number": 1,
+            "audio_base64": b64_audio,
+        },
+    )
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert "recording" in data
+    assert data["recording"]["slide_number"] == 1
+    assert data["recording"]["filename"].endswith(".wav")
+    assert data["recording"]["bytes"] > 0
+
+
+def test_vercel_api_save_list_delete_voice_profile():
+    bio = io.BytesIO()
+    sr = 24000
+    t = np.linspace(0, 5.0, int(sr * 5.0), endpoint=False)
+    wave = (0.3 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+    sf.write(bio, wave, sr, format="WAV")
+    b64_audio = base64.b64encode(bio.getvalue()).decode("utf-8")
+
+    # 1. Save profile
+    status, headers, data = run_wsgi_request(
+        "POST",
+        "/api/save-voice-profile",
+        {
+            "name": "Prof Voice Memo",
+            "notes": "Testing mic memo to voice profile",
+            "audio_base64": b64_audio,
+        },
+    )
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert "profile" in data
+    prof_id = data["profile"]["id"]
+    assert prof_id
+
+    # 2. List profiles
+    status, headers, data_list = run_wsgi_request("GET", "/api/list-voice-profiles")
+    assert status == "200 OK"
+    assert data_list["success"] is True
+    assert any(p["id"] == prof_id for p in data_list["profiles"])
+
+    # 3. Delete profile
+    status, headers, data_del = run_wsgi_request(
+        "POST",
+        "/api/delete-voice-profile",
+        {"profile_id": prof_id},
+    )
+    assert status == "200 OK"
+    assert data_del["success"] is True
+
+
 def test_vercel_api_404_not_found():
     status, headers, data = run_wsgi_request("GET", "/api/unknown-endpoint")
     assert status == "404 Not Found"
@@ -326,6 +391,18 @@ def test_vercel_frontend_js_syntax_and_event_handlers():
         "handleSavePreferences",
         "loadHealth",
         "loadSettings",
+        "handleStartMicRecording",
+        "handlePauseResumeMicRecording",
+        "handleStopMicRecording",
+        "handleSaveNarrationRecording",
+        "handleDownloadNarrationAudio",
+        "handleSendRecordingToVoiceProfile",
+        "handleDiscardNarrationRecording",
+        "handleSwitchToMicRecording",
+        "handleVoiceFileInputChanged",
+        "handleCreateVoiceProfile",
+        "loadVoiceProfilesList",
+        "handleDeleteVoiceProfile",
     ]
     for fn in required_funcs:
         assert fn in declared_funcs, f"Required function '{fn}' is not declared in script"
@@ -540,3 +617,64 @@ def test_edit_script_with_session_key():
         assert data["success"] is True
         assert data["revised_script"] == "Revised script text"
         assert mock_fn.call_args.kwargs["api_key"] == "AIzaSyEditKey"
+
+
+def test_vercel_api_generate_content_respects_requested_model():
+    mock_resp_data = {
+        "topic": "Python AsyncIO",
+        "slides": [{"slide_number": 1, "title": "Introduction to AsyncIO"}],
+        "diagnostics": {
+            "effective_model": "gemini-3.5-flash-lite",
+            "elapsed_seconds": 1.95,
+            "attempt_count": 1,
+            "requested_model": "gemini-3.5-flash-lite",
+        },
+    }
+    with patch("core.gemini_client.GeminiService.generate_presentation_content", return_value=mock_resp_data) as mock_fn:
+        status, headers, data = run_wsgi_request(
+            "POST",
+            "/api/generate-content",
+            {
+                "topic": "Python AsyncIO",
+                "model_name": "gemini-3.5-flash-lite",
+            },
+        )
+        assert status == "200 OK"
+        assert data["success"] is True
+        assert data["effective_model"] == "gemini-3.5-flash-lite"
+        assert data["diagnostics"]["elapsed_seconds"] == 1.95
+        assert mock_fn.call_args.kwargs["model_name"] == "gemini-3.5-flash-lite"
+
+
+def test_vercel_api_generate_content_discontinued_model_rejected():
+    status, headers, data = run_wsgi_request(
+        "POST",
+        "/api/generate-content",
+        {
+            "topic": "Python AsyncIO",
+            "model_name": "gemini-1.5-flash",
+        },
+    )
+    assert status == "400 Bad Request"
+    assert data["success"] is False
+    assert "discontinued" in data["error"].lower()
+
+
+def test_vercel_api_generate_content_timeout_budget_returns_504():
+    with patch(
+        "core.gemini_client.GeminiService.generate_presentation_content",
+        side_effect=TimeoutError("Presentation generation exceeded safe time budget of 42.0s."),
+    ):
+        status, headers, data = run_wsgi_request(
+            "POST",
+            "/api/generate-content",
+            {
+                "topic": "Deep Learning Architecture",
+                "model_name": "gemini-3.8-flash",
+            },
+        )
+        assert status.startswith("504")
+        assert data["success"] is False
+        assert data["timeout"] is True
+        assert "time budget" in data["error"].lower()
+

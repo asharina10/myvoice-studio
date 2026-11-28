@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -19,12 +20,12 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.config import AppConfig, PROJECTS_DIR, IS_SERVERLESS
+from core.config import AppConfig, PROJECTS_DIR, IS_SERVERLESS, DATA_DIR
 from core.gemini_client import GeminiService, QuotaCooldown, ModelQuotaManager, DEPRECATED_MODELS
 from core.object_storage import CloudStorageManager
 from core.ppt_generator import PowerPointGenerator
 from core.video_generator import SubtitleGenerator
-from core.voice_cloning import AudioValidator, VoiceModelEvaluator, VoiceSynthesisEngine
+from core.voice_cloning import AudioValidator, VoiceModelEvaluator, VoiceSynthesisEngine, VoiceProfileManager
 from core.storage import ProjectStorage
 
 # 4.2 MB safe ceiling (under Vercel's 4.5 MB = 4,718,592 byte hard boundary)
@@ -349,20 +350,66 @@ def app(environ, start_response):
                 or environ.get("HTTP_X_GEMINI_API_KEY", "").strip()
                 or None
             )
+            req_model = str(body_data.get("model_name") or "").strip() or None
 
-            res = GeminiService.generate_presentation_content(
-                topic=topic,
-                target_audience=body_data.get("target_audience", "General Students"),
-                language=body_data.get("language", "English"),
-                teaching_style=body_data.get("teaching_style", "Friendly Teacher"),
-                num_slides=int(body_data.get("num_slides", 6)),
-                target_duration_minutes=int(body_data.get("target_duration_minutes", 3)),
-                key_points=body_data.get("key_points"),
-                difficulty_level=body_data.get("difficulty_level", "Beginner"),
-                model_name=body_data.get("model_name"),
-                api_key=req_key,
-            )
-            return json_response(start_response, 200, {"success": True, "data": res})
+            # Validate requested model if provided
+            if req_model:
+                clean_req = req_model.replace("models/", "").strip().lower()
+                if clean_req in DEPRECATED_MODELS:
+                    return json_response(
+                        start_response,
+                        400,
+                        {
+                            "success": False,
+                            "error": f"Model '{req_model}' has been discontinued. Please select 'gemini-3.8-flash' or 'gemini-3.5-flash-lite' in Settings.",
+                        },
+                    )
+                if not clean_req.startswith("gemini-"):
+                    return json_response(
+                        start_response,
+                        400,
+                        {
+                            "success": False,
+                            "error": f"Invalid model name '{req_model}'. Model name must start with 'gemini-'.",
+                        },
+                    )
+
+            try:
+                res = GeminiService.generate_presentation_content(
+                    topic=topic,
+                    target_audience=body_data.get("target_audience", "General Students"),
+                    language=body_data.get("language", "English"),
+                    teaching_style=body_data.get("teaching_style", "Friendly Teacher"),
+                    num_slides=int(body_data.get("num_slides", 6)),
+                    target_duration_minutes=int(body_data.get("target_duration_minutes", 3)),
+                    key_points=body_data.get("key_points"),
+                    difficulty_level=body_data.get("difficulty_level", "Beginner"),
+                    model_name=req_model,
+                    api_key=req_key,
+                )
+                diag = res.get("diagnostics", {})
+                return json_response(
+                    start_response,
+                    200,
+                    {
+                        "success": True,
+                        "data": res,
+                        "effective_model": diag.get("effective_model", req_model or AppConfig.get_active_model()),
+                        "diagnostics": diag,
+                    },
+                )
+            except TimeoutError as te:
+                return json_response(start_response, 504, {"success": False, "error": str(te), "timeout": True})
+            except ValueError as ve:
+                return json_response(start_response, 400, {"success": False, "error": str(ve)})
+            except RuntimeError as re_err:
+                err_msg = str(re_err)
+                status = 429 if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower() else (
+                    503 if "503" in err_msg or "UNAVAILABLE" in err_msg else (
+                        504 if "budget" in err_msg.lower() or "timeout" in err_msg.lower() else 500
+                    )
+                )
+                return json_response(start_response, status, {"success": False, "error": err_msg})
 
         # Route: POST /api/generate-pptx
         if path == "/api/generate-pptx" and method == "POST":
@@ -620,6 +667,105 @@ def app(environ, start_response):
             deleted = ProjectStorage.delete_project(p_id)
             return json_response(start_response, 200, {"success": deleted})
 
+        # Route: POST /api/save-recording
+        if path == "/api/save-recording" and method == "POST":
+            title = str(body_data.get("title") or "Slide Narration").strip()
+            slide_num = int(body_data.get("slide_number", 1))
+            audio_base64 = body_data.get("audio_base64", "")
+            project_id = str(body_data.get("project_id") or "").strip()
+
+            if not audio_base64:
+                return json_response(start_response, 400, {"success": False, "error": "No audio provided."})
+            if "," in audio_base64:
+                audio_base64 = audio_base64.split(",", 1)[1]
+
+            try:
+                raw_bytes = base64.b64decode(audio_base64)
+            except Exception as e:
+                return json_response(start_response, 400, {"success": False, "error": f"Invalid base64 audio: {e}"})
+
+            rec_id = str(uuid.uuid4())[:8]
+            safe_title = "".join(c for c in title if c.isalnum() or c in (" ", "_", "-")).strip().replace(" ", "_") or "recording"
+            filename = f"slide_{slide_num}_{rec_id}_{safe_title}.wav"
+
+            # Save in writable recordings directory
+            target_dir = Path("/tmp/myvoice_studio/recordings") if IS_SERVERLESS else (DATA_DIR / "recordings")
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                out_path = target_dir / filename
+                out_path.write_bytes(raw_bytes)
+                local_path_str = str(out_path)
+            except Exception:
+                local_path_str = ""
+
+            # Attempt cloud storage delivery if configured
+            cloud_url = CloudStorageManager.upload_bytes(raw_bytes, filename, content_type="audio/wav")
+
+            return json_response(
+                start_response,
+                200,
+                {
+                    "success": True,
+                    "recording": {
+                        "id": rec_id,
+                        "title": title,
+                        "slide_number": slide_num,
+                        "filename": filename,
+                        "local_path": local_path_str,
+                        "cloud_url": cloud_url,
+                        "storage_mode": "cloud" if cloud_url else ("temporary_serverless" if IS_SERVERLESS else "local_disk"),
+                        "cloud_storage_enabled": CloudStorageManager.is_configured(),
+                        "bytes": len(raw_bytes),
+                    },
+                    "message": f"Recording '{title}' saved successfully.",
+                },
+            )
+
+        # Route: POST /api/save-voice-profile
+        if path == "/api/save-voice-profile" and method == "POST":
+            name = str(body_data.get("name") or "My Voice Profile").strip()
+            notes = str(body_data.get("notes") or "").strip()
+            audio_base64 = body_data.get("audio_base64", "")
+
+            if not audio_base64:
+                return json_response(start_response, 400, {"success": False, "error": "No audio provided."})
+            if "," in audio_base64:
+                audio_base64 = audio_base64.split(",", 1)[1]
+
+            try:
+                raw_bytes = base64.b64decode(audio_base64)
+            except Exception as e:
+                return json_response(start_response, 400, {"success": False, "error": f"Invalid base64: {e}"})
+
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                temp_path = tf.name
+            try:
+                with open(temp_path, "wb") as f:
+                    f.write(raw_bytes)
+                profile = VoiceProfileManager.create_profile_from_file(name=name, source_audio_path=temp_path, notes=notes)
+                return json_response(start_response, 200, {"success": True, "profile": profile})
+            except Exception as e:
+                return json_response(start_response, 400, {"success": False, "error": f"Failed to create voice profile: {e}"})
+            finally:
+                if os.path.exists(temp_path):
+                    try:
+                        os.unlink(temp_path)
+                    except Exception:
+                        pass
+
+        # Route: GET /api/list-voice-profiles
+        if path == "/api/list-voice-profiles":
+            profiles = VoiceProfileManager.list_profiles()
+            return json_response(start_response, 200, {"success": True, "profiles": profiles})
+
+        # Route: POST /api/delete-voice-profile
+        if path == "/api/delete-voice-profile" and method == "POST":
+            profile_id = str(body_data.get("profile_id") or "").strip()
+            if not profile_id:
+                return json_response(start_response, 400, {"success": False, "error": "Profile ID is required."})
+            deleted = VoiceProfileManager.delete_profile(profile_id)
+            return json_response(start_response, 200, {"success": deleted})
+
         # 404 Not Found
         return json_response(
             start_response,
@@ -633,6 +779,7 @@ def app(environ, start_response):
                     "GET /api/settings",
                     "GET /api/voice-models",
                     "GET /api/list-projects",
+                    "GET /api/list-voice-profiles",
                     "POST /api/test-connection",
                     "POST /api/set-model",
                     "POST /api/save-defaults",
@@ -645,15 +792,28 @@ def app(environ, start_response):
                     "POST /api/synthesize-audio",
                     "POST /api/generate-subtitles",
                     "POST /api/validate-audio",
+                    "POST /api/save-recording",
+                    "POST /api/save-voice-profile",
+                    "POST /api/delete-voice-profile",
                     "POST /api/save-project",
                     "POST /api/delete-project",
                 ],
             },
         )
 
+    except TimeoutError as e:
+        return json_response(start_response, 504, {"success": False, "error": str(e), "timeout": True})
+
+    except ValueError as e:
+        return json_response(start_response, 400, {"success": False, "error": str(e)})
+
     except RuntimeError as e:
         err_msg = str(e)
-        status_code = 429 if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower() else 500
+        status_code = 429 if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower() else (
+            503 if "503" in err_msg or "UNAVAILABLE" in err_msg else (
+                504 if "budget" in err_msg.lower() or "timeout" in err_msg.lower() else 500
+            )
+        )
         return json_response(start_response, status_code, {"success": False, "error": err_msg})
 
     except Exception as e:

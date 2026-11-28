@@ -280,12 +280,17 @@ def _is_429_error(err: Exception) -> bool:
     return False
 
 
-def get_genai_client(api_key: Optional[str] = None) -> genai.Client:
-    """Returns an authenticated GenAI Client using the provided or configured API key."""
+def get_genai_client(api_key: Optional[str] = None, timeout_ms: int = 20000) -> genai.Client:
+    """Returns an authenticated GenAI Client using the provided or configured API key
+    with a bounded request timeout (milliseconds) and single-attempt retry policy."""
     key = api_key or AppConfig.get_api_key()
     if not key:
         raise ValueError("Gemini API key is not configured. Please add your API key in Settings.")
-    return genai.Client(api_key=key)
+    http_opts = types.HttpOptions(
+        timeout=int(timeout_ms),
+        retry_options=types.HttpRetryOptions(attempts=1),
+    )
+    return genai.Client(api_key=key, http_options=http_opts)
 
 
 class GeminiService:
@@ -321,7 +326,7 @@ class GeminiService:
             }
 
         try:
-            client = genai.Client(api_key=target_key)
+            client = get_genai_client(api_key=target_key, timeout_ms=15000)
 
             # Discover available models dynamically
             available_models = cls.discover_models(client=client)
@@ -453,7 +458,7 @@ class GeminiService:
                 key = api_key or AppConfig.get_api_key()
                 if not key:
                     return AppConfig.DEFAULT_FLASH_MODELS
-                client = genai.Client(api_key=key)
+                client = get_genai_client(api_key=key, timeout_ms=15000)
 
             models_pager = client.models.list()
             discovered = []
@@ -519,14 +524,28 @@ class GeminiService:
             return AppConfig.DEFAULT_FLASH_MODELS
 
     @classmethod
-    def _execute_with_fallback(cls, client: genai.Client, primary_model: str, call_fn) -> Any:
-        """Executes a generation call with automatic fallback if primary model returns 404 or 503.
+    def _execute_with_fallback(
+        cls,
+        client: genai.Client,
+        primary_model: str,
+        call_fn,
+        max_timeout_seconds: float = 42.0,
+        max_fallbacks: int = 1,
+    ) -> Any:
+        """Executes a generation call with strict time-budgeting and fallback.
         
         Strict 429 & Quota Guarantee:
         1. If a model has exhausted its daily quota (RPD), it is NEVER automatically retried.
         2. If HTTP 429 RESOURCE_EXHAUSTED is encountered, records per-model quota status
            and does NOT cascade to other models to prevent burning API quota.
         3. Activates ModelQuotaManager & QuotaCooldown immediately and raises friendly message.
+        
+        Serverless Timeout Protection (42s Budget):
+        4. Strict overall wall-clock budget (approx. 42 seconds) to guarantee safe termination
+           well before Vercel's 60-second execution ceiling.
+        5. Limits fallback to AT MOST one alternate model after the primary model fails.
+        6. If the remaining budget before an attempt is insufficient (< 8.0s), immediately halts
+           and returns a structured JSON error instead of letting Vercel crash with an unhandled 504.
         """
         clean_primary = primary_model.replace("models/", "").strip()
 
@@ -546,26 +565,57 @@ class GeminiService:
         if active:
             raise RuntimeError(QuotaCooldown.get_friendly_message(clean_primary))
 
-        # Candidates list: primary model first, followed by preferred active models
-        # Exclude models that have exhausted daily quota!
+        # Candidates list: primary model first, followed by at most 1 preferred active alternate
         candidates = [clean_primary]
-        for m in PREFERRED_ACTIVE_MODELS:
-            if m not in candidates and m not in DEPRECATED_MODELS:
-                if not ModelQuotaManager.is_daily_exhausted(m):
-                    candidates.append(m)
+        if max_fallbacks > 0:
+            for m in PREFERRED_ACTIVE_MODELS:
+                if m not in candidates and m not in DEPRECATED_MODELS:
+                    if not ModelQuotaManager.is_daily_exhausted(m) and not ModelQuotaManager.is_cooling_down(m)[0]:
+                        candidates.append(m)
+                        break  # Limit fallback to AT MOST ONE alternate model!
 
+        start_time = time.time()
+        overall_budget = float(max_timeout_seconds)
         last_error = None
+        attempt_count = 0
+
         for idx, model in enumerate(candidates):
             # Strict check: never retry a model that exhausted its daily quota
             if ModelQuotaManager.is_daily_exhausted(model):
                 continue
 
+            elapsed = time.time() - start_time
+            time_left = overall_budget - elapsed
+            if time_left < 8.0:
+                logger.warning(
+                    f"[DIAGNOSTICS] Halting model fallback: elapsed {elapsed:.1f}s reached budget {overall_budget:.1f}s. "
+                    f"Candidate '{model}' not attempted."
+                )
+                if last_error:
+                    raise last_error
+                raise TimeoutError(
+                    f"Presentation generation reached the {overall_budget:.0f}-second execution budget. "
+                    f"Model '{clean_primary}' could not complete in time."
+                )
+
+            attempt_count += 1
             try:
-                logger.info(f"Generating with model '{model}'...")
-                return call_fn(model)
+                logger.info(f"[DIAGNOSTICS] Attempt {attempt_count}/{len(candidates)}: Generating with model '{model}' (elapsed: {elapsed:.1f}s)...")
+                response = call_fn(model)
+                total_elapsed = time.time() - start_time
+                logger.info(f"[DIAGNOSTICS] Success with model '{model}' in {total_elapsed:.2f}s (attempt {attempt_count}).")
+                try:
+                    response._effective_model = model
+                    response._elapsed_seconds = total_elapsed
+                    response._attempt_count = attempt_count
+                except Exception:
+                    pass
+                return response
+
             except (ServerError, ClientError) as e:
                 err_str = str(e)
                 last_error = e
+                elapsed = time.time() - start_time
 
                 # 429 RESOURCE_EXHAUSTED: Record per-model quota, do NOT cascade to other models
                 if _is_429_error(e):
@@ -574,18 +624,27 @@ class GeminiService:
                     QuotaCooldown.trigger(delay, err_str, model_name=model)
                     msg = QuotaCooldown.get_friendly_message(model)
                     logger.warning(
-                        f"429 RESOURCE_EXHAUSTED encountered on '{model}'. Quota limit recorded. "
+                        f"[DIAGNOSTICS] 429 RESOURCE_EXHAUSTED on '{model}' after {elapsed:.1f}s. "
                         f"Halting all model fallbacks to preserve API key. Cooldown: {delay}s."
                     )
                     raise RuntimeError(msg) from e
 
-                # If 503 (demand spike) or 404 (not found), try next available candidate
+                # If 503 (demand spike) or 404 (not found), try next candidate if within budget
                 if "503" in err_str or "404" in err_str or "UNAVAILABLE" in err_str or "NOT_FOUND" in err_str:
-                    logger.warning(f"Model '{model}' returned 503/404 ({err_str[:80]}). Attempting failover...")
-                    if idx < len(candidates) - 1:
-                        time.sleep(1.0)
+                    logger.warning(
+                        f"[DIAGNOSTICS] Model '{model}' returned 503/404 after {elapsed:.1f}s ({err_str[:80]}). "
+                        f"Fallbacks remaining: {len(candidates) - 1 - idx}"
+                    )
+                    if idx < len(candidates) - 1 and (time.time() - start_time + 10.0 < overall_budget):
+                        time.sleep(0.5)
                         continue
+                    else:
+                        raise RuntimeError(
+                            f"Model '{model}' is temporarily unavailable due to high Google Cloud demand (503 UNAVAILABLE). "
+                            f"Please select 'gemini-3.5-flash-lite' in Settings or retry in a few moments."
+                        ) from e
                 raise e
+
             except Exception as e:
                 if _is_429_error(e):
                     delay = _parse_retry_delay(str(e))
@@ -623,10 +682,26 @@ class GeminiService:
         if active:
             raise RuntimeError(QuotaCooldown.get_friendly_message())
 
-        client = get_genai_client(api_key=api_key)
-        active_model = (model_name or AppConfig.get_active_model()).replace("models/", "")
-        if active_model in DEPRECATED_MODELS:
-            active_model = "gemini-3.8-flash"
+        # Validate requested model name if provided
+        requested_model = (model_name or "").replace("models/", "").strip()
+        if requested_model:
+            clean_req = requested_model.lower()
+            if clean_req in DEPRECATED_MODELS:
+                raise ValueError(
+                    f"Model '{requested_model}' has been discontinued. "
+                    f"Please select 'gemini-3.8-flash' or 'gemini-3.5-flash-lite' in Settings."
+                )
+            if not clean_req.startswith("gemini-"):
+                raise ValueError(
+                    f"Invalid model name '{requested_model}'. Model name must begin with 'gemini-'."
+                )
+            active_model = requested_model
+        else:
+            active_model = AppConfig.get_active_model().replace("models/", "").strip()
+            if active_model in DEPRECATED_MODELS:
+                active_model = "gemini-3.8-flash"
+
+        client = get_genai_client(api_key=api_key, timeout_ms=20000)
 
         system_instruction = f"""
 You are an expert educational curriculum designer and senior instructor.
@@ -685,11 +760,21 @@ Output JSON format:
                     system_instruction=system_instruction,
                     response_mime_type="application/json",
                     temperature=0.7,
+                    http_options=types.HttpOptions(
+                        timeout=20000,
+                        retry_options=types.HttpRetryOptions(attempts=1),
+                    ),
                 ),
             )
 
         try:
-            response = cls._execute_with_fallback(client, active_model, do_call)
+            response = cls._execute_with_fallback(
+                client=client,
+                primary_model=active_model,
+                call_fn=do_call,
+                max_timeout_seconds=42.0,
+                max_fallbacks=1,
+            )
             raw_text = response.text.strip() if response.text else "{}"
             if raw_text.startswith("```json"):
                 raw_text = raw_text[7:]
@@ -712,12 +797,33 @@ Output JSON format:
             if "slides" not in data or not isinstance(data["slides"], list):
                 raise ValueError("Model output did not contain a valid 'slides' list.")
 
+            effective_model = getattr(response, "_effective_model", active_model)
+            elapsed_seconds = getattr(response, "_elapsed_seconds", 0.0)
+            attempt_count = getattr(response, "_attempt_count", 1)
+
+            data["diagnostics"] = {
+                "effective_model": effective_model,
+                "elapsed_seconds": round(elapsed_seconds, 2),
+                "attempt_count": attempt_count,
+                "requested_model": model_name or active_model,
+            }
+            logger.info(
+                f"[DIAGNOSTICS] Presentation content generated successfully: effective_model='{effective_model}', "
+                f"elapsed={elapsed_seconds:.2f}s, attempts={attempt_count}, "
+                f"requested_model='{model_name or active_model}', slides={len(data.get('slides', []))}"
+            )
             return data
 
         except Exception as e:
             if "⏳" in str(e):
                 raise e
-            logger.error(f"Failed to generate presentation content: {e}")
+            fail_cat = "quota_429" if _is_429_error(e) else ("timeout_budget" if isinstance(e, TimeoutError) or "budget" in str(e).lower() else "server_error")
+            logger.error(
+                f"[DIAGNOSTICS] Presentation generation failed: model='{active_model}', "
+                f"category='{fail_cat}', error='{str(e)}'"
+            )
+            if isinstance(e, TimeoutError):
+                raise e
             raise RuntimeError(f"Error generating presentation with {active_model}: {str(e)}")
 
     @classmethod
