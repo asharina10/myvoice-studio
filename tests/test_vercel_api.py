@@ -257,6 +257,86 @@ def test_vercel_static_index_html_present():
     assert "tab-create" in content
 
 
+def test_vercel_frontend_js_syntax_and_event_handlers():
+    """Validates that public/index.html has valid JavaScript syntax, balanced braces,
+    and that all button onclick handlers and DOM IDs exist without syntax errors."""
+    import re
+    from pathlib import Path
+
+    index_file = Path(__file__).resolve().parent.parent / "public" / "index.html"
+    content = index_file.read_text(encoding="utf-8")
+
+    # 1. Extract script blocks
+    script_match = re.search(r"<script>(.*?)</script>", content, re.DOTALL)
+    assert script_match is not None, "Script block not found in public/index.html"
+    script = script_match.group(1)
+
+    # 2. Check brace balancing
+    brace_stack = []
+    lines = script.split("\n")
+    for line_idx, line in enumerate(lines, start=1):
+        in_sq = False
+        in_dq = False
+        in_bt = False
+        escaped = False
+        for ch_idx, ch in enumerate(line):
+            if escaped:
+                escaped = False
+                continue
+            if ch == "\\":
+                escaped = True
+                continue
+            if ch == "'" and not in_dq and not in_bt:
+                in_sq = not in_sq
+            elif ch == '"' and not in_sq and not in_bt:
+                in_dq = not in_dq
+            elif ch == "`" and not in_sq and not in_dq:
+                in_bt = not in_bt
+
+            if not in_sq and not in_dq and not in_bt:
+                if ch in "({[":
+                    brace_stack.append((ch, line_idx))
+                elif ch in ")}]":
+                    assert len(brace_stack) > 0, f"Unmatched closing '{ch}' at line {line_idx}"
+                    last_open, _ = brace_stack.pop()
+                    expected = {"(": ")", "{": "}", "[": "]"}[last_open]
+                    assert ch == expected, f"Mismatched brace at line {line_idx}: expected '{expected}', got '{ch}'"
+
+    assert len(brace_stack) == 0, f"Unclosed braces in script: {brace_stack}"
+
+    # 3. Verify all onclick handlers match declared functions
+    declared_funcs = set(re.findall(r"function\s+([a-zA-Z0-9_$]+)\s*\(", script))
+    required_funcs = [
+        "switchTab",
+        "handleGenerateContent",
+        "handleDownloadPPTX",
+        "handleRenderImages",
+        "handleGenerateNarration",
+        "handleGenerateAllNarrations",
+        "handleApplyEdit",
+        "handleSynthesizeCurrentAudio",
+        "handleGenerateSubtitles",
+        "handleSaveCurrentProject",
+        "loadProjectsList",
+        "toggleKeyVisibility",
+        "handleTestConnection",
+        "handleApplySessionKey",
+        "handleClearKey",
+        "handleSetActiveModel",
+        "handleSavePreferences",
+        "loadHealth",
+        "loadSettings",
+    ]
+    for fn in required_funcs:
+        assert fn in declared_funcs, f"Required function '{fn}' is not declared in script"
+
+    # 4. Verify DOM selectors exist
+    get_elem_ids = set(re.findall(r'getElementById\(["\']([^"\']+)["\']\)', script))
+    html_ids = set(re.findall(r'id=["\']([^"\']+)["\']', content))
+    missing_ids = get_elem_ids - html_ids
+    assert len(missing_ids) == 0, f"Script references non-existent HTML IDs: {missing_ids}"
+
+
 def test_vercel_api_settings_full():
     status, headers, data = run_wsgi_request("GET", "/api/settings")
     assert status == "200 OK"
