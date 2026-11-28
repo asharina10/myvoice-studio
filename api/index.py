@@ -406,7 +406,7 @@ def app(environ, start_response):
                 err_msg = str(re_err)
                 status = 429 if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower() else (
                     503 if "503" in err_msg or "UNAVAILABLE" in err_msg else (
-                        504 if "budget" in err_msg.lower() or "timeout" in err_msg.lower() else 500
+                        504 if "budget" in err_msg.lower() or "timeout" in err_msg.lower() or "deadline" in err_msg.lower() or "504" in err_msg else 500
                     )
                 )
                 return json_response(start_response, status, {"success": False, "error": err_msg})
@@ -811,7 +811,7 @@ def app(environ, start_response):
         err_msg = str(e)
         status_code = 429 if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower() else (
             503 if "503" in err_msg or "UNAVAILABLE" in err_msg else (
-                504 if "budget" in err_msg.lower() or "timeout" in err_msg.lower() else 500
+                504 if "budget" in err_msg.lower() or "timeout" in err_msg.lower() or "deadline" in err_msg.lower() or "504" in err_msg else 500
             )
         )
         return json_response(start_response, status_code, {"success": False, "error": err_msg})

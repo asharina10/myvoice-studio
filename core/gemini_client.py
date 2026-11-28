@@ -6,8 +6,10 @@ slide-wise teaching narration, and conversational script refinement with automat
 model failover (e.g. gemini-3.8-flash with fallback to gemini-3.7-flash / gemini-3.5-flash).
 """
 
+import inspect
 import json
 import logging
+import math
 import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -28,14 +30,41 @@ DEPRECATED_MODELS = {
     "gemini-1.0-pro",
 }
 
-# Preferred order of active, supported models
+# Preferred order of active, supported models (prioritize fast flash-lite models)
 PREFERRED_ACTIVE_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-3.7-flash",
-    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
 ]
+
+# Preferred alternate models for automatic fallback when primary model is unavailable
+PREFERRED_FALLBACK_MODELS = [
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.7-flash",
+]
+
+# Models excluded from automatic fallback (e.g. daily quota exhausted on free tier)
+EXCLUDED_FALLBACK_MODELS = {
+    "gemini-3.8-flash",
+}
+
+
+def _invoke_call_fn(fn: Any, model_name: str, timeout_sec: float) -> Any:
+    """Invokes call_fn with timeout_seconds if accepted, otherwise single argument."""
+    try:
+        sig = inspect.signature(fn)
+        if len(sig.parameters) >= 2 or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()):
+            return fn(model_name, timeout_seconds=timeout_sec)
+    except (ValueError, TypeError):
+        pass
+    try:
+        return fn(model_name, timeout_seconds=timeout_sec)
+    except TypeError:
+        return fn(model_name)
 
 
 def _is_daily_quota_error(error_msg: str, delay_seconds: float = 0.0) -> bool:
@@ -568,11 +597,16 @@ class GeminiService:
         # Candidates list: primary model first, followed by at most 1 preferred active alternate
         candidates = [clean_primary]
         if max_fallbacks > 0:
-            for m in PREFERRED_ACTIVE_MODELS:
-                if m not in candidates and m not in DEPRECATED_MODELS:
-                    if not ModelQuotaManager.is_daily_exhausted(m) and not ModelQuotaManager.is_cooling_down(m)[0]:
-                        candidates.append(m)
-                        break  # Limit fallback to AT MOST ONE alternate model!
+            for m in PREFERRED_FALLBACK_MODELS:
+                if (
+                    m not in candidates
+                    and m not in DEPRECATED_MODELS
+                    and m not in EXCLUDED_FALLBACK_MODELS
+                    and not ModelQuotaManager.is_daily_exhausted(m)
+                    and not ModelQuotaManager.is_cooling_down(m)[0]
+                ):
+                    candidates.append(m)
+                    break  # Limit fallback to AT MOST ONE alternate model!
 
         start_time = time.time()
         overall_budget = float(max_timeout_seconds)
@@ -581,7 +615,7 @@ class GeminiService:
 
         for idx, model in enumerate(candidates):
             # Strict check: never retry a model that exhausted its daily quota
-            if ModelQuotaManager.is_daily_exhausted(model):
+            if ModelQuotaManager.is_daily_exhausted(model) or (model in EXCLUDED_FALLBACK_MODELS and idx > 0):
                 continue
 
             elapsed = time.time() - start_time
@@ -594,16 +628,24 @@ class GeminiService:
                 if last_error:
                     raise last_error
                 raise TimeoutError(
-                    f"Presentation generation reached the {overall_budget:.0f}-second execution budget. "
+                    f"Application execution budget exceeded ({overall_budget:.0f}s limit reached). "
                     f"Model '{clean_primary}' could not complete in time."
                 )
 
+            # Dynamic per-request timeout: primary gets up to 30s, fallback gets remaining budget - 2s buffer
+            req_timeout = min(30.0, max(5.0, time_left - 2.0))
+
             attempt_count += 1
             try:
-                logger.info(f"[DIAGNOSTICS] Attempt {attempt_count}/{len(candidates)}: Generating with model '{model}' (elapsed: {elapsed:.1f}s)...")
-                response = call_fn(model)
+                logger.info(
+                    f"[DIAGNOSTICS] Attempt {attempt_count}/{len(candidates)}: "
+                    f"Generating with model '{model}' (timeout: {req_timeout:.1f}s, elapsed: {elapsed:.1f}s)..."
+                )
+                response = _invoke_call_fn(call_fn, model, req_timeout)
                 total_elapsed = time.time() - start_time
-                logger.info(f"[DIAGNOSTICS] Success with model '{model}' in {total_elapsed:.2f}s (attempt {attempt_count}).")
+                logger.info(
+                    f"[DIAGNOSTICS] Success with model '{model}' in {total_elapsed:.2f}s (attempt {attempt_count})."
+                )
                 try:
                     response._effective_model = model
                     response._elapsed_seconds = total_elapsed
@@ -629,20 +671,34 @@ class GeminiService:
                     )
                     raise RuntimeError(msg) from e
 
-                # If 503 (demand spike) or 404 (not found), try next candidate if within budget
-                if "503" in err_str or "404" in err_str or "UNAVAILABLE" in err_str or "NOT_FOUND" in err_str:
+                # Check for transient server errors or deadlines (503 UNAVAILABLE, 504 DEADLINE_EXCEEDED, 404 NOT_FOUND)
+                is_transient = any(code in err_str for code in [
+                    "503", "504", "404", "UNAVAILABLE", "DEADLINE_EXCEEDED", "NOT_FOUND"
+                ])
+
+                if is_transient:
                     logger.warning(
-                        f"[DIAGNOSTICS] Model '{model}' returned 503/404 after {elapsed:.1f}s ({err_str[:80]}). "
+                        f"[DIAGNOSTICS] Model '{model}' returned transient error ({err_str[:80]}) after {elapsed:.1f}s. "
                         f"Fallbacks remaining: {len(candidates) - 1 - idx}"
                     )
-                    if idx < len(candidates) - 1 and (time.time() - start_time + 10.0 < overall_budget):
+                    remaining_budget = overall_budget - (time.time() - start_time)
+                    if idx < len(candidates) - 1 and remaining_budget >= 8.0:
                         time.sleep(0.5)
                         continue
                     else:
-                        raise RuntimeError(
-                            f"Model '{model}' is temporarily unavailable due to high Google Cloud demand (503 UNAVAILABLE). "
-                            f"Please select 'gemini-3.5-flash-lite' in Settings or retry in a few moments."
-                        ) from e
+                        if "504" in err_str or "DEADLINE_EXCEEDED" in err_str:
+                            raise TimeoutError(
+                                f"Google Gemini API deadline exceeded (504 DEADLINE_EXCEEDED) for model '{model}'. "
+                                f"Google's servers took longer than {int(req_timeout)}s to generate slide content."
+                            ) from e
+                        elif "503" in err_str or "UNAVAILABLE" in err_str:
+                            raise RuntimeError(
+                                f"Model '{model}' is temporarily unavailable due to high Google Cloud demand (503 UNAVAILABLE). "
+                                f"Please try again in a moment."
+                            ) from e
+                        else:
+                            raise RuntimeError(f"Model '{model}' error: {err_str}") from e
+
                 raise e
 
             except Exception as e:
@@ -699,9 +755,9 @@ class GeminiService:
         else:
             active_model = AppConfig.get_active_model().replace("models/", "").strip()
             if active_model in DEPRECATED_MODELS:
-                active_model = "gemini-3.8-flash"
+                active_model = "gemini-3.5-flash-lite"
 
-        client = get_genai_client(api_key=api_key, timeout_ms=20000)
+        client = get_genai_client(api_key=api_key, timeout_ms=30000)
 
         system_instruction = f"""
 You are an expert educational curriculum designer and senior instructor.
@@ -752,7 +808,8 @@ Output JSON format:
             prompt += f"Specific key points to cover:\n{key_points}\n"
         prompt += f"Generate exactly {num_slides} structured educational slides in JSON format."
 
-        def do_call(m_name: str):
+        def do_call(m_name: str, timeout_seconds: float = 30.0):
+            timeout_ms = int(max(5.0, timeout_seconds) * 1000)
             return client.models.generate_content(
                 model=m_name,
                 contents=prompt,
@@ -761,7 +818,7 @@ Output JSON format:
                     response_mime_type="application/json",
                     temperature=0.7,
                     http_options=types.HttpOptions(
-                        timeout=20000,
+                        timeout=timeout_ms,
                         retry_options=types.HttpRetryOptions(attempts=1),
                     ),
                 ),
@@ -817,14 +874,21 @@ Output JSON format:
         except Exception as e:
             if "⏳" in str(e):
                 raise e
-            fail_cat = "quota_429" if _is_429_error(e) else ("timeout_budget" if isinstance(e, TimeoutError) or "budget" in str(e).lower() else "server_error")
+            fail_cat = (
+                "quota_429" if _is_429_error(e)
+                else ("timeout_budget" if isinstance(e, TimeoutError) or "budget" in str(e).lower() or "deadline" in str(e).lower()
+                else "server_error")
+            )
             logger.error(
                 f"[DIAGNOSTICS] Presentation generation failed: model='{active_model}', "
                 f"category='{fail_cat}', error='{str(e)}'"
             )
             if isinstance(e, TimeoutError):
                 raise e
-            raise RuntimeError(f"Error generating presentation with {active_model}: {str(e)}")
+            err_text = str(e)
+            if err_text.startswith("Google Gemini API") or err_text.startswith("Model '") or err_text.startswith("Application execution"):
+                raise RuntimeError(err_text)
+            raise RuntimeError(f"Error generating presentation with {active_model}: {err_text}")
 
     @classmethod
     def generate_slide_narration(

@@ -285,3 +285,115 @@ def test_gemini_discontinued_model_rejected():
             api_key="valid_key",
         )
     assert "must begin with 'gemini-'" in str(exc_info2.value).lower()
+
+
+def test_gemini_sdk_timeout_30s_and_x_server_timeout_header():
+    """Verify that presentation generation configures 30s timeout and X-Server-Timeout header is 30."""
+    from google.genai._api_client import populate_server_timeout_header
+    headers = {}
+    populate_server_timeout_header(headers, 30.0)
+    assert headers.get("X-Server-Timeout") == "30"
+
+    QuotaCooldown.reset()
+    with patch("core.gemini_client.get_genai_client") as mock_get_client:
+        mock_client = MagicMock()
+        mock_get_client.return_value = mock_client
+        mock_response = MagicMock()
+        mock_response.text = '{"topic": "Physics", "slides": [{"slide_number": 1, "title": "Intro", "bullet_points": ["A"]}]}'
+        mock_client.models.generate_content.return_value = mock_response
+
+        GeminiService.generate_presentation_content(
+            topic="Physics",
+            model_name="gemini-3.5-flash-lite",
+            api_key="valid_key",
+        )
+
+        mock_client.models.generate_content.assert_called_once()
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        cfg = call_kwargs["config"]
+        # Verify timeout is 30,000 ms (30 seconds)
+        assert cfg.http_options.timeout == 30000
+        # Verify single-attempt retry options
+        assert cfg.http_options.retry_options.attempts == 1
+
+
+def test_gemini_504_deadline_exceeded_triggers_fallback():
+    """Verify that a 504 DEADLINE_EXCEEDED on primary model triggers fallback to alternate model."""
+    QuotaCooldown.reset()
+    mock_client = MagicMock()
+    mock_call = MagicMock()
+
+    mock_success = MagicMock()
+    mock_success.text = '{"topic": "Physics", "slides": [{"slide_number": 1, "title": "Intro"}]}'
+
+    # Primary fails with 504 DEADLINE_EXCEEDED, alternate succeeds
+    mock_call.side_effect = [
+        ServerError(504, {"error": {"message": "Deadline expired before operation could complete.", "status": "DEADLINE_EXCEEDED"}}),
+        mock_success,
+    ]
+
+    res = GeminiService._execute_with_fallback(
+        client=mock_client,
+        primary_model="gemini-3.5-flash-lite",
+        call_fn=mock_call,
+        max_timeout_seconds=42.0,
+        max_fallbacks=1,
+    )
+
+    # Must have attempted primary, then successfully fallen back to alternate
+    assert mock_call.call_count == 2
+    assert res._effective_model == "gemini-3.1-flash-lite"
+    assert res._attempt_count == 2
+
+
+def test_gemini_fallback_never_selects_exhausted_gemini_3_8_flash():
+    """Verify that when primary is gemini-3.5-flash-lite, fallback NEVER selects gemini-3.8-flash."""
+    QuotaCooldown.reset()
+    mock_client = MagicMock()
+    recorded_models = []
+
+    def tracking_call(model_name, timeout_seconds=30.0):
+        recorded_models.append(model_name)
+        raise ServerError(504, {"error": {"message": "Deadline expired", "status": "DEADLINE_EXCEEDED"}})
+
+    with pytest.raises((TimeoutError, RuntimeError)):
+        GeminiService._execute_with_fallback(
+            client=mock_client,
+            primary_model="gemini-3.5-flash-lite",
+            call_fn=tracking_call,
+            max_timeout_seconds=42.0,
+            max_fallbacks=1,
+        )
+
+    # gemini-3.8-flash must NEVER appear in the attempted models list!
+    assert "gemini-3.8-flash" not in recorded_models
+    assert recorded_models[0] == "gemini-3.5-flash-lite"
+    assert recorded_models[1] == "gemini-3.1-flash-lite"
+
+
+def test_gemini_insufficient_time_stops_fallback():
+    """Verify that if remaining budget is < 8.0s after primary attempt, fallback does not start."""
+    QuotaCooldown.reset()
+    mock_client = MagicMock()
+    mock_call = MagicMock(
+        side_effect=ServerError(504, {"error": {"message": "Deadline expired", "status": "DEADLINE_EXCEEDED"}})
+    )
+
+    with patch("time.time") as mock_time:
+        # Start at t=0; candidate 0 check: elapsed=0, time_left=12.0 >= 8.0 -> primary runs
+        # After attempt 1 fails at t=7.0: candidate 1 check: elapsed=7.0, time_left=5.0 < 8.0 -> halts!
+        mock_time.side_effect = [0.0, 0.0, 0.0, 7.0, 7.0, 7.0, 7.0]
+
+        with pytest.raises(TimeoutError) as exc_info:
+            GeminiService._execute_with_fallback(
+                client=mock_client,
+                primary_model="gemini-3.5-flash-lite",
+                call_fn=mock_call,
+                max_timeout_seconds=12.0,
+                max_fallbacks=1,
+            )
+
+        assert "deadline exceeded" in str(exc_info.value).lower() or "budget" in str(exc_info.value).lower()
+        # Primary was attempted, but alternate was skipped because remaining time was < 8.0s
+        assert mock_call.call_count == 1
+
