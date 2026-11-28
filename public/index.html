@@ -429,15 +429,27 @@
         <div class="form-group">
           <label>Active Gemini Model (Dynamically Discovered)</label>
           <div style="display: flex; gap: 8px;">
-            <select id="settings-model-select" style="flex: 1;">
-              <option value="gemini-3.8-flash">gemini-3.8-flash (Recommended)</option>
-              <option value="gemini-3.7-flash">gemini-3.7-flash</option>
-              <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+            <select id="settings-model-select" style="flex: 1;" onchange="onModelSelectChanged()">
+              <option value="gemini-3.8-flash">gemini-3.8-flash [🟢 Available] ⭐ Recommended</option>
+              <option value="gemini-3.7-flash">gemini-3.7-flash [🟢 Available]</option>
+              <option value="gemini-3.5-flash">gemini-3.5-flash [🟢 Available]</option>
+              <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite [🟢 Available]</option>
+              <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite [🟢 Available]</option>
             </select>
             <button class="btn-secondary" onclick="handleSetActiveModel()">Set Active Model</button>
           </div>
           <div style="font-size: 12px; color: var(--muted); margin-top: 6px;">
             Currently Selected Model: <strong id="settings-current-model" style="color: var(--secondary);">gemini-3.8-flash</strong>
+          </div>
+          <!-- PER-MODEL QUOTA STATUS CARDS -->
+          <div id="model-quota-panel" style="margin-top: 12px; padding: 10px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--card-border); border-radius: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <span style="font-size: 12px; font-weight: 600; color: #cbd5e1;">📊 Per-Model Quota & Availability:</span>
+              <span style="font-size: 11px; color: var(--muted);">Click any model card to select</span>
+            </div>
+            <div id="model-quota-cards" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px;">
+              <!-- Dynamically populated -->
+            </div>
           </div>
         </div>
       </div>
@@ -581,6 +593,90 @@
       }
     }
 
+    let cachedQuotaStatus = {};
+
+    function renderModelOptionsAndCards(models, activeModel, quotaStatus) {
+      if (quotaStatus) {
+        cachedQuotaStatus = quotaStatus;
+      }
+      const select = document.getElementById('settings-model-select');
+      const currentSelected = activeModel || (select ? select.value : 'gemini-3.8-flash');
+      if (select && models && models.length) {
+        select.innerHTML = '';
+        models.forEach(m => {
+          const opt = document.createElement('option');
+          opt.value = m;
+          const qs = cachedQuotaStatus[m];
+          let statusLabel = qs ? qs.status_label : '🟢 Available';
+          opt.innerText = `${m} [${statusLabel}]${m === 'gemini-3.8-flash' ? ' ⭐ Recommended' : ''}`;
+          if (m === currentSelected) opt.selected = true;
+          select.appendChild(opt);
+        });
+      }
+
+      const cardsContainer = document.getElementById('model-quota-cards');
+      if (cardsContainer) {
+        cardsContainer.innerHTML = '';
+        const displayModels = (models && models.length) ? models : [
+          'gemini-3.8-flash',
+          'gemini-3.7-flash',
+          'gemini-3.5-flash',
+          'gemini-3.5-flash-lite',
+          'gemini-3.1-flash-lite'
+        ];
+
+        displayModels.forEach(m => {
+          const qs = cachedQuotaStatus[m] || { status: 'available', status_label: '🟢 Available', message: 'Ready to generate.' };
+          const isActive = (m === currentSelected);
+          const card = document.createElement('div');
+
+          let borderCol = 'rgba(52, 211, 153, 0.4)';
+          let bgCol = 'rgba(52, 211, 153, 0.05)';
+          if (qs.status === 'daily_exhausted') {
+            borderCol = 'rgba(244, 63, 94, 0.6)';
+            bgCol = 'rgba(244, 63, 94, 0.08)';
+          } else if (qs.status === 'cooldown') {
+            borderCol = 'rgba(245, 158, 11, 0.6)';
+            bgCol = 'rgba(245, 158, 11, 0.08)';
+          }
+
+          if (isActive) {
+            borderCol = 'var(--secondary)';
+            bgCol = 'rgba(14, 165, 233, 0.18)';
+          }
+
+          card.style.cssText = `border: 1px solid ${borderCol}; background: ${bgCol}; padding: 8px 10px; border-radius: 6px; cursor: pointer; transition: all 0.2s; position: relative;`;
+          card.title = `Click to choose ${m}`;
+          card.onclick = () => {
+            if (select) select.value = m;
+            onModelSelectChanged();
+            renderModelOptionsAndCards(displayModels, m, cachedQuotaStatus);
+          };
+
+          card.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <span style="font-weight: 600; font-size: 12px; color: ${isActive ? 'var(--secondary)' : '#f8fafc'};">${m}</span>
+              ${isActive ? '<span style="font-size: 10px; background: var(--secondary); color: #020617; padding: 1px 5px; border-radius: 4px; font-weight: bold;">ACTIVE</span>' : ''}
+            </div>
+            <div style="font-size: 11px; margin-bottom: 2px;">${qs.status_label || '🟢 Available'}</div>
+            <div style="font-size: 10px; color: var(--muted); line-height: 1.3;">${qs.message || 'Ready to generate.'}</div>
+          `;
+          cardsContainer.appendChild(card);
+        });
+      }
+    }
+
+    function onModelSelectChanged() {
+      const select = document.getElementById('settings-model-select');
+      if (!select) return;
+      const selected = select.value;
+      const qs = cachedQuotaStatus[selected];
+      const detailsBox = document.getElementById('conn-details-box');
+      if (qs && qs.status === 'daily_exhausted' && detailsBox) {
+        detailsBox.innerHTML = `<div class="alert alert-error" style="margin-bottom: 0;">⚠️ Note: Selected model <strong>${selected}</strong> has exhausted its daily quota in Google AI Studio. Switch to <code>gemini-3.5-flash-lite</code> or <code>gemini-3.1-flash-lite</code> for immediate generation.</div>`;
+      }
+    }
+
     async function loadSettings() {
       try {
         const res = await fetch('/api/settings');
@@ -597,18 +693,8 @@
           document.getElementById('settings-current-model').innerText = data.active_model;
         }
 
-        // Populate model dropdown
-        if (data.supported_models && data.supported_models.length) {
-          const select = document.getElementById('settings-model-select');
-          select.innerHTML = '';
-          data.supported_models.forEach(m => {
-            const opt = document.createElement('option');
-            opt.value = m;
-            opt.innerText = m + (m === 'gemini-3.8-flash' ? ' (Recommended)' : '');
-            if (m === data.active_model) opt.selected = true;
-            select.appendChild(opt);
-          });
-        }
+        // Populate model dropdown and quota status cards
+        renderModelOptionsAndCards(data.supported_models, data.active_model, data.model_quota_status);
 
         // Connection status and masked key
         if (data.has_api_key) {
@@ -675,18 +761,9 @@
           statusText.innerHTML = '<span style="color: #34d399;">🟢 Connected</span>';
           detailsBox.innerHTML = `<div class="alert alert-success">✅ Connection successful! ${parsed.data.message || ''}</div>`;
 
-          // Dynamically populate discovered models
-          if (parsed.data.models && parsed.data.models.length) {
-            const select = document.getElementById('settings-model-select');
-            select.innerHTML = '';
-            parsed.data.models.forEach(m => {
-              const opt = document.createElement('option');
-              opt.value = m;
-              opt.innerText = m + (m === 'gemini-3.8-flash' ? ' (Recommended)' : '');
-              if (m === parsed.data.active_model) opt.selected = true;
-              select.appendChild(opt);
-            });
-          }
+          // Dynamically populate discovered models and quota cards
+          renderModelOptionsAndCards(parsed.data.models, parsed.data.active_model, parsed.data.model_quota_status);
+
           if (parsed.data.active_model) {
             document.getElementById('settings-current-model').innerText = parsed.data.active_model;
             document.getElementById('hdr-model').innerText = parsed.data.active_model;
@@ -695,6 +772,9 @@
           statusText.innerHTML = '<span style="color: #f43f5e;">🔴 Connection Failed</span>';
           const errMsg = (parsed.data && (parsed.data.message || parsed.data.error)) || parsed.error || `HTTP ${parsed.status}: Connection test failed.`;
           detailsBox.innerHTML = `<div class="alert alert-error">❌ [HTTP ${parsed.status}] ${errMsg}</div>`;
+          if (parsed.data && parsed.data.model_quota_status) {
+            renderModelOptionsAndCards(parsed.data.models, parsed.data.active_model, parsed.data.model_quota_status);
+          }
         }
       } catch (err) {
         statusText.innerHTML = '<span style="color: #f43f5e;">🔴 Network Error</span>';
@@ -756,13 +836,22 @@
         if (parsed.ok && parsed.data && parsed.data.success) {
           document.getElementById('settings-current-model').innerText = parsed.data.active_model;
           document.getElementById('hdr-model').innerText = parsed.data.active_model;
-          alert(`Active model updated to '${parsed.data.active_model}'.`);
+          if (parsed.data.model_quota_status) {
+            renderModelOptionsAndCards(null, parsed.data.active_model, parsed.data.model_quota_status);
+          }
+          const qs = parsed.data.model_quota_status && parsed.data.model_quota_status[selected];
+          if (qs && qs.status === 'daily_exhausted') {
+            document.getElementById('conn-details-box').innerHTML = `<div class="alert alert-error">⚠️ Model updated to '<strong>${parsed.data.active_model}</strong>', but its daily quota is exhausted. Recommended: Switch to 'gemini-3.5-flash-lite'.</div>`;
+          } else {
+            document.getElementById('conn-details-box').innerHTML = `<div class="alert alert-success">✅ Active model successfully saved to '<strong>${parsed.data.active_model}</strong>'.</div>`;
+          }
         } else {
           alert(`Error setting model: ${parsed.error}`);
         }
       } catch (err) {
         alert(`Network Error: ${err.message}`);
       }
+    }
     }
 
     async function handleSavePreferences() {

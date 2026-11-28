@@ -20,7 +20,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.config import AppConfig, PROJECTS_DIR, IS_SERVERLESS
-from core.gemini_client import GeminiService, QuotaCooldown
+from core.gemini_client import GeminiService, QuotaCooldown, ModelQuotaManager, DEPRECATED_MODELS
 from core.object_storage import CloudStorageManager
 from core.ppt_generator import PowerPointGenerator
 from core.video_generator import SubtitleGenerator
@@ -194,13 +194,15 @@ def app(environ, start_response):
 
         # Route: GET /api/models
         if path == "/api/models":
+            models_list = AppConfig.DEFAULT_FLASH_MODELS
             return json_response(
                 start_response,
                 200,
                 {
                     "success": True,
                     "active_model": AppConfig.get_active_model(),
-                    "supported_models": AppConfig.DEFAULT_FLASH_MODELS,
+                    "supported_models": models_list,
+                    "model_quota_status": ModelQuotaManager.get_all_quota_status(models_list),
                 },
             )
 
@@ -209,6 +211,7 @@ def app(environ, start_response):
             active_key = AppConfig.get_api_key()
             masked = f"{active_key[:6]}...{active_key[-4:]}" if len(active_key) >= 10 else ("Configured" if active_key else "")
             key_source = "environment" if os.environ.get("GEMINI_API_KEY") else ("session" if active_key else "none")
+            models_list = AppConfig.DEFAULT_FLASH_MODELS
             return json_response(
                 start_response,
                 200,
@@ -217,7 +220,8 @@ def app(environ, start_response):
                     "teaching_styles": AppConfig.TEACHING_STYLES,
                     "difficulty_levels": AppConfig.DIFFICULTY_LEVELS,
                     "active_model": AppConfig.get_active_model(),
-                    "supported_models": AppConfig.DEFAULT_FLASH_MODELS,
+                    "supported_models": models_list,
+                    "model_quota_status": ModelQuotaManager.get_all_quota_status(models_list),
                     "has_api_key": bool(active_key),
                     "masked_key": masked,
                     "key_source": key_source,
@@ -252,6 +256,7 @@ def app(environ, start_response):
                         status_code = 400
                 return json_response(start_response, status_code, res)
             except Exception as e:
+                models_list = AppConfig.DEFAULT_FLASH_MODELS
                 return json_response(
                     start_response,
                     500,
@@ -259,8 +264,9 @@ def app(environ, start_response):
                         "success": False,
                         "message": f"Server error during connection test: {str(e)}",
                         "error": str(e),
-                        "models": AppConfig.DEFAULT_FLASH_MODELS,
+                        "models": models_list,
                         "active_model": AppConfig.get_active_model(),
+                        "model_quota_status": ModelQuotaManager.get_all_quota_status(models_list),
                     },
                 )
 
@@ -269,8 +275,29 @@ def app(environ, start_response):
             model_name = body_data.get("model_name", "").strip()
             if not model_name:
                 return json_response(start_response, 400, {"success": False, "error": "Model name is required."})
+            if model_name in DEPRECATED_MODELS:
+                return json_response(
+                    start_response,
+                    400,
+                    {
+                        "success": False,
+                        "error": f"Model '{model_name}' is deprecated and not supported.",
+                    },
+                )
             AppConfig.set_active_model(model_name)
-            return json_response(start_response, 200, {"success": True, "active_model": AppConfig.get_active_model()})
+            models_list = AppConfig.DEFAULT_FLASH_MODELS
+            if model_name not in models_list:
+                models_list = [model_name] + models_list
+            return json_response(
+                start_response,
+                200,
+                {
+                    "success": True,
+                    "active_model": AppConfig.get_active_model(),
+                    "model_quota_status": ModelQuotaManager.get_all_quota_status(models_list),
+                    "message": f"Active model set to '{AppConfig.get_active_model()}'.",
+                },
+            )
 
         # Route: POST /api/save-defaults
         if path == "/api/save-defaults" and method == "POST":

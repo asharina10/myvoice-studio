@@ -33,7 +33,150 @@ PREFERRED_ACTIVE_MODELS = [
     "gemini-3.8-flash",
     "gemini-3.7-flash",
     "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
 ]
+
+
+def _is_daily_quota_error(error_msg: str, delay_seconds: float = 0.0) -> bool:
+    """Detects if a 429 error indicates daily quota exhaustion (RPD) vs short-term RPM limit."""
+    msg = str(error_msg).lower()
+    if any(k in msg for k in [
+        "per day",
+        "requests per day",
+        "daily limit",
+        "daily quota",
+        "rpd",
+        "day limit",
+        "requests-per-day",
+    ]):
+        return True
+    if delay_seconds >= 3600.0:
+        return True
+    return False
+
+
+class ModelQuotaManager:
+    """Manages per-model quota tracking, rate limits, and daily exhaustion.
+    
+    Distinguishes short-term RPM rate limits (seconds cooldown) from daily quota exhaustion (RPD).
+    Prevents automatic retries on models with exhausted daily quotas and provides per-model
+    status indicators for the UI.
+    """
+
+    _model_records: Dict[str, Dict[str, Any]] = {}
+
+    @classmethod
+    def _clean_name(cls, model_name: str) -> str:
+        return (model_name or "").replace("models/", "").strip()
+
+    @classmethod
+    def record_quota_error(cls, model_name: str, delay_seconds: float, error_msg: str) -> None:
+        """Records a 429 error against a specific model."""
+        model = cls._clean_name(model_name)
+        if not model:
+            return
+        now = time.time()
+        is_daily = _is_daily_quota_error(error_msg, delay_seconds)
+        cooldown_until = (now + 86400.0) if is_daily else (now + float(delay_seconds))
+
+        cls._model_records[model] = {
+            "model": model,
+            "is_daily_exhausted": is_daily,
+            "cooldown_until": cooldown_until,
+            "last_retry_delay": float(delay_seconds),
+            "last_error": error_msg,
+            "timestamp": now,
+        }
+        logger.warning(
+            f"Quota recorded for model '{model}': is_daily_exhausted={is_daily}, "
+            f"delay={delay_seconds:.1f}s, cooldown_until={cooldown_until:.1f}."
+        )
+
+    @classmethod
+    def is_daily_exhausted(cls, model_name: str) -> bool:
+        """Checks whether a specific model has exhausted its daily quota."""
+        model = cls._clean_name(model_name)
+        rec = cls._model_records.get(model)
+        if not rec:
+            return False
+        if rec.get("is_daily_exhausted", False):
+            if time.time() < rec.get("cooldown_until", 0.0):
+                return True
+            rec["is_daily_exhausted"] = False
+        return False
+
+    @classmethod
+    def is_cooling_down(cls, model_name: str) -> Tuple[bool, int, str]:
+        """Checks whether a specific model is in an active cooldown window."""
+        model = cls._clean_name(model_name)
+        rec = cls._model_records.get(model)
+        if not rec:
+            return False, 0, ""
+        now = time.time()
+        cooldown_until = rec.get("cooldown_until", 0.0)
+        if now < cooldown_until:
+            rem = max(1, int(cooldown_until - now))
+            reason = rec.get("last_error", "Quota exhausted")
+            return True, rem, reason
+        return False, 0, ""
+
+    @classmethod
+    def get_model_status(cls, model_name: str) -> Dict[str, Any]:
+        """Returns the current quota status object for a given model."""
+        model = cls._clean_name(model_name)
+        rec = cls._model_records.get(model, {})
+        now = time.time()
+
+        if cls.is_daily_exhausted(model):
+            return {
+                "model": model,
+                "status": "daily_exhausted",
+                "status_label": "🔴 Daily Quota Exhausted",
+                "can_use": False,
+                "is_daily_exhausted": True,
+                "remaining_seconds": max(1, int(rec.get("cooldown_until", now + 86400) - now)),
+                "message": "Daily request limit (RPD) reached for this model in Google AI Studio. Switch to another model.",
+            }
+
+        is_cool, remaining, reason = cls.is_cooling_down(model)
+        if is_cool:
+            return {
+                "model": model,
+                "status": "cooldown",
+                "status_label": f"🟡 Cooldown ({remaining}s)",
+                "can_use": False,
+                "is_daily_exhausted": False,
+                "remaining_seconds": remaining,
+                "message": f"Temporary rate limit active. Please wait {remaining}s before retrying.",
+            }
+
+        return {
+            "model": model,
+            "status": "available",
+            "status_label": "🟢 Available",
+            "can_use": True,
+            "is_daily_exhausted": False,
+            "remaining_seconds": 0,
+            "message": "Ready to generate content.",
+        }
+
+    @classmethod
+    def get_all_quota_status(cls, models_list: Optional[List[str]] = None) -> Dict[str, Dict[str, Any]]:
+        """Returns a mapping of model names to their quota status."""
+        models = list(models_list or AppConfig.DEFAULT_FLASH_MODELS)
+        for m in cls._model_records.keys():
+            if m not in models and m not in DEPRECATED_MODELS:
+                models.append(m)
+        return {m: cls.get_model_status(m) for m in models}
+
+    @classmethod
+    def reset(cls, model_name: Optional[str] = None) -> None:
+        """Resets quota records for a model or all models."""
+        if model_name:
+            cls._model_records.pop(cls._clean_name(model_name), None)
+        else:
+            cls._model_records.clear()
 
 
 class QuotaCooldown:
@@ -49,28 +192,46 @@ class QuotaCooldown:
     _last_reason: str = ""
 
     @classmethod
-    def trigger(cls, delay_seconds: float, reason: str = "") -> None:
+    def trigger(cls, delay_seconds: float, reason: str = "", model_name: Optional[str] = None) -> None:
         """Activates a cooldown window for delay_seconds."""
         cls._last_retry_delay = float(delay_seconds)
         cls._cooldown_until = max(cls._cooldown_until, time.time() + float(delay_seconds))
         cls._last_reason = reason or "Gemini API Quota Exhausted (429 RESOURCE_EXHAUSTED)"
+        target_model = model_name or AppConfig.get_active_model()
+        ModelQuotaManager.record_quota_error(target_model, delay_seconds, cls._last_reason)
         logger.warning(
             f"QuotaCooldown triggered: cooling down for {delay_seconds:.1f}s until {cls._cooldown_until:.1f}. Reason: {cls._last_reason}"
         )
 
     @classmethod
-    def is_active(cls) -> Tuple[bool, int, str]:
+    def is_active(cls, model_name: Optional[str] = None) -> Tuple[bool, int, str]:
         """Returns (is_active, remaining_seconds, reason)."""
         now = time.time()
+        if model_name:
+            if ModelQuotaManager.is_daily_exhausted(model_name):
+                return True, 86400, f"Daily quota exhausted for '{model_name}'"
+            cool, rem, rsn = ModelQuotaManager.is_cooling_down(model_name)
+            if cool:
+                return True, rem, rsn
+
         if now < cls._cooldown_until:
             remaining = max(1, int(cls._cooldown_until - now))
             return True, remaining, cls._last_reason
         return False, 0, ""
 
     @classmethod
-    def get_friendly_message(cls) -> str:
+    def get_friendly_message(cls, model_name: Optional[str] = None) -> str:
         """Formats a helpful, friendly rate limit message with Google's retry delay."""
-        active, remaining, _ = cls.is_active()
+        target_model = model_name or AppConfig.get_active_model()
+        if ModelQuotaManager.is_daily_exhausted(target_model):
+            return (
+                f"⏳ Gemini API Daily Quota Limit Exceeded for '{target_model}' (429 RESOURCE_EXHAUSTED).\n"
+                f"Google AI Studio requests-per-day (RPD) limit is reached for this model.\n"
+                f"💡 Tip: Select another model (e.g. gemini-3.5-flash-lite or gemini-3.1-flash-lite) in Settings.\n"
+                f"💡 Note: Non-Gemini features (PowerPoint editing, Voice profiles, Audio synthesis, Video rendering) continue working without interruption."
+            )
+
+        active, remaining, _ = cls.is_active(target_model)
         if active:
             return (
                 f"⏳ Gemini API Quota Limit Exceeded (429 RESOURCE_EXHAUSTED).\n"
@@ -80,11 +241,12 @@ class QuotaCooldown:
         return ""
 
     @classmethod
-    def reset(cls) -> None:
+    def reset(cls, model_name: Optional[str] = None) -> None:
         """Resets the cooldown state."""
         cls._cooldown_until = 0.0
         cls._last_retry_delay = 0.0
         cls._last_reason = ""
+        ModelQuotaManager.reset(model_name)
 
 
 def _parse_retry_delay(error_msg: str, default_delay: float = 30.0) -> float:
@@ -132,14 +294,20 @@ class GeminiService:
     @classmethod
     def test_connection(cls, api_key: Optional[str] = None, model_name: Optional[str] = None) -> Dict[str, Any]:
         """Tests connectivity to the Gemini API, checks quota, and retrieves verified available models."""
-        # 1. Check rate-limit cooldown
-        active, remaining, reason = QuotaCooldown.is_active()
+        target_model = (model_name or AppConfig.get_active_model()).replace("models/", "").strip()
+        if target_model in DEPRECATED_MODELS:
+            target_model = "gemini-3.8-flash"
+
+        # 1. Check rate-limit cooldown and daily quota for target model
+        active, remaining, reason = QuotaCooldown.is_active(target_model)
         if active:
+            models_list = AppConfig.DEFAULT_FLASH_MODELS
             return {
                 "success": False,
-                "message": QuotaCooldown.get_friendly_message(),
-                "models": AppConfig.DEFAULT_FLASH_MODELS,
+                "message": QuotaCooldown.get_friendly_message(target_model),
+                "models": models_list,
                 "active_model": AppConfig.get_active_model(),
+                "model_quota_status": ModelQuotaManager.get_all_quota_status(models_list),
             }
 
         target_key = (api_key if api_key is not None else AppConfig.get_api_key()).strip()
@@ -149,11 +317,8 @@ class GeminiService:
                 "message": "API Key is empty. Please enter your Gemini API key in Settings.",
                 "models": AppConfig.DEFAULT_FLASH_MODELS,
                 "active_model": AppConfig.get_active_model(),
+                "model_quota_status": ModelQuotaManager.get_all_quota_status(AppConfig.DEFAULT_FLASH_MODELS),
             }
-
-        target_model = (model_name or AppConfig.get_active_model()).replace("models/", "").strip()
-        if target_model in DEPRECATED_MODELS:
-            target_model = "gemini-3.8-flash"
 
         try:
             client = genai.Client(api_key=target_key)
@@ -175,6 +340,7 @@ class GeminiService:
                 "message": f"Connected successfully to Gemini! Verified response with '{verified_model}'.",
                 "models": models_list,
                 "active_model": configured_model,
+                "model_quota_status": ModelQuotaManager.get_all_quota_status(models_list),
                 "reply": reply,
             }
 
@@ -182,15 +348,22 @@ class GeminiService:
             err_msg = str(e)
             if _is_429_error(e):
                 delay = _parse_retry_delay(err_msg)
-                QuotaCooldown.trigger(delay, err_msg)
-                friendly = QuotaCooldown.get_friendly_message()
+                ModelQuotaManager.record_quota_error(target_model, delay, err_msg)
+                QuotaCooldown.trigger(delay, err_msg, model_name=target_model)
+                friendly = QuotaCooldown.get_friendly_message(target_model)
             elif "404" in err_msg or "NOT_FOUND" in err_msg:
                 friendly = f"Model '{target_model}' is no longer available. Google recommends 'gemini-3.8-flash'."
             elif "401" in err_msg or "403" in err_msg or "API_KEY_INVALID" in err_msg or "PERMISSION_DENIED" in err_msg:
                 friendly = "Invalid API Key. Please verify your Gemini API key from Google AI Studio."
             else:
                 friendly = f"Gemini API Error: {err_msg}"
-            return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": AppConfig.get_active_model()}
+            return {
+                "success": False,
+                "message": friendly,
+                "models": AppConfig.DEFAULT_FLASH_MODELS,
+                "active_model": AppConfig.get_active_model(),
+                "model_quota_status": ModelQuotaManager.get_all_quota_status(AppConfig.DEFAULT_FLASH_MODELS),
+            }
 
         except ServerError as e:
             err_msg = str(e)
@@ -198,18 +371,31 @@ class GeminiService:
                 friendly = f"Model '{target_model}' is currently experiencing a temporary demand spike (503). Automatic fallback to alternative flash models is enabled."
             else:
                 friendly = f"Gemini Server Error (5xx): {err_msg}"
-            return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": AppConfig.get_active_model()}
+            return {
+                "success": False,
+                "message": friendly,
+                "models": AppConfig.DEFAULT_FLASH_MODELS,
+                "active_model": AppConfig.get_active_model(),
+                "model_quota_status": ModelQuotaManager.get_all_quota_status(AppConfig.DEFAULT_FLASH_MODELS),
+            }
 
         except ValueError as e:
             friendly = f"Configuration error: {str(e)}"
-            return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": AppConfig.get_active_model()}
+            return {
+                "success": False,
+                "message": friendly,
+                "models": AppConfig.DEFAULT_FLASH_MODELS,
+                "active_model": AppConfig.get_active_model(),
+                "model_quota_status": ModelQuotaManager.get_all_quota_status(AppConfig.DEFAULT_FLASH_MODELS),
+            }
 
         except Exception as e:
             err_str = str(e)
             if _is_429_error(e):
                 delay = _parse_retry_delay(err_str)
-                QuotaCooldown.trigger(delay, err_str)
-                friendly = QuotaCooldown.get_friendly_message()
+                ModelQuotaManager.record_quota_error(target_model, delay, err_str)
+                QuotaCooldown.trigger(delay, err_str, model_name=target_model)
+                friendly = QuotaCooldown.get_friendly_message(target_model)
             elif "401" in err_str or "403" in err_str or "API_KEY_INVALID" in err_str or "PERMISSION_DENIED" in err_str:
                 friendly = "Invalid API Key. Please verify your Gemini API key from Google AI Studio."
             else:
@@ -219,6 +405,7 @@ class GeminiService:
                 "message": friendly,
                 "models": AppConfig.DEFAULT_FLASH_MODELS,
                 "active_model": AppConfig.get_active_model(),
+                "model_quota_status": ModelQuotaManager.get_all_quota_status(AppConfig.DEFAULT_FLASH_MODELS),
             }
 
     @classmethod
@@ -230,7 +417,7 @@ class GeminiService:
         attempt_count = 0
 
         for cand in candidates:
-            if cand in DEPRECATED_MODELS:
+            if cand in DEPRECATED_MODELS or ModelQuotaManager.is_daily_exhausted(cand):
                 continue
             attempt_count += 1
             if attempt_count > 2:
@@ -248,7 +435,8 @@ class GeminiService:
                 last_error = e
                 if _is_429_error(e):
                     delay = _parse_retry_delay(str(e))
-                    QuotaCooldown.trigger(delay, str(e))
+                    ModelQuotaManager.record_quota_error(cand, delay, str(e))
+                    QuotaCooldown.trigger(delay, str(e), model_name=cand)
                     logger.warning(f"Verification of {cand} hit 429 RESOURCE_EXHAUSTED. Halting candidate verification.")
                     raise e
                 logger.warning(f"Verification of {cand} failed: {e}. Trying next candidate...")
@@ -274,35 +462,43 @@ class GeminiService:
                 m_name = m.name.replace("models/", "") if hasattr(m, "name") and m.name else ""
                 
                 # Check generation capabilities
-                supports_generate = True
+                supports_generate = False
                 if hasattr(m, "supported_actions") and m.supported_actions:
                     supports_generate = "generateContent" in m.supported_actions
                 elif hasattr(m, "supported_generation_methods") and m.supported_generation_methods:
                     supports_generate = "generateContent" in m.supported_generation_methods
+                elif hasattr(m, "capabilities") and m.capabilities:
+                    supports_generate = "generateContent" in m.capabilities
 
                 # Only include conversational/text models, filter out deprecated and image/vision-only
                 lower_name = m_name.lower()
                 is_deprecated = m_name in DEPRECATED_MODELS
-                is_irrelevant = any(x in lower_name for x in ["embedding", "image", "vision", "aqa", "banana", "robotics"])
+                is_irrelevant = any(x in lower_name for x in ["embedding", "image", "imagen", "vision", "aqa", "banana", "robotics", "audio-bidi"])
 
                 if supports_generate and "gemini" in lower_name and not is_deprecated and not is_irrelevant:
                     discovered.append(m_name)
 
             if discovered:
-                # Prioritize: 3.8-flash, 3.7-flash, 3.5-flash, other flash, pro, others
+                # Prioritize: 3.8-flash, 3.7-flash, 3.5-flash, 3.5-flash-lite, 3.1-flash-lite, other flash, pro, others
                 def sort_priority(item: str) -> Tuple[int, str]:
                     lower = item.lower()
                     if "3.8-flash" in lower:
                         return (0, lower)
                     if "3.7-flash" in lower:
                         return (1, lower)
+                    if "3.5-flash-lite" in lower:
+                        return (3, lower)
                     if "3.5-flash" in lower:
                         return (2, lower)
-                    if "flash" in lower:
-                        return (3, lower)
-                    if "pro" in lower:
+                    if "3.1-flash-lite" in lower:
                         return (4, lower)
-                    return (5, lower)
+                    if "flash-lite" in lower:
+                        return (5, lower)
+                    if "flash" in lower:
+                        return (6, lower)
+                    if "pro" in lower:
+                        return (7, lower)
+                    return (8, lower)
 
                 discovered = sorted(list(set(discovered)), key=sort_priority)
                 return discovered
@@ -326,25 +522,44 @@ class GeminiService:
     def _execute_with_fallback(cls, client: genai.Client, primary_model: str, call_fn) -> Any:
         """Executes a generation call with automatic fallback if primary model returns 404 or 503.
         
-        Strict 429 Guarantee:
-        If HTTP 429 RESOURCE_EXHAUSTED is encountered, does NOT cascade to other models
-        because Google AI Studio quota is shared across the entire API key.
-        Activates QuotaCooldown immediately and raises friendly message.
+        Strict 429 & Quota Guarantee:
+        1. If a model has exhausted its daily quota (RPD), it is NEVER automatically retried.
+        2. If HTTP 429 RESOURCE_EXHAUSTED is encountered, records per-model quota status
+           and does NOT cascade to other models to prevent burning API quota.
+        3. Activates ModelQuotaManager & QuotaCooldown immediately and raises friendly message.
         """
-        # First check if active rate limit cooldown applies
-        active, remaining, reason = QuotaCooldown.is_active()
-        if active:
-            raise RuntimeError(QuotaCooldown.get_friendly_message())
-
-        # Candidates list
         clean_primary = primary_model.replace("models/", "").strip()
+
+        # Check if primary model has exhausted daily quota
+        if ModelQuotaManager.is_daily_exhausted(clean_primary):
+            raise RuntimeError(QuotaCooldown.get_friendly_message(clean_primary))
+
+        # Check if primary model is cooling down
+        is_cool, rem, _ = ModelQuotaManager.is_cooling_down(clean_primary)
+        if is_cool:
+            raise RuntimeError(
+                f"Rate limit cooldown active for model '{clean_primary}' ({rem}s remaining). Please wait before retrying."
+            )
+
+        # Check global rate limit cooldown
+        active, remaining, reason = QuotaCooldown.is_active(clean_primary)
+        if active:
+            raise RuntimeError(QuotaCooldown.get_friendly_message(clean_primary))
+
+        # Candidates list: primary model first, followed by preferred active models
+        # Exclude models that have exhausted daily quota!
         candidates = [clean_primary]
         for m in PREFERRED_ACTIVE_MODELS:
             if m not in candidates and m not in DEPRECATED_MODELS:
-                candidates.append(m)
+                if not ModelQuotaManager.is_daily_exhausted(m):
+                    candidates.append(m)
 
         last_error = None
         for idx, model in enumerate(candidates):
+            # Strict check: never retry a model that exhausted its daily quota
+            if ModelQuotaManager.is_daily_exhausted(model):
+                continue
+
             try:
                 logger.info(f"Generating with model '{model}'...")
                 return call_fn(model)
@@ -352,18 +567,19 @@ class GeminiService:
                 err_str = str(e)
                 last_error = e
 
-                # 429 RESOURCE_EXHAUSTED: Shared quota reached! Stop all retries immediately!
+                # 429 RESOURCE_EXHAUSTED: Record per-model quota, do NOT cascade to other models
                 if _is_429_error(e):
                     delay = _parse_retry_delay(err_str)
-                    QuotaCooldown.trigger(delay, err_str)
-                    msg = QuotaCooldown.get_friendly_message()
+                    ModelQuotaManager.record_quota_error(model, delay, err_str)
+                    QuotaCooldown.trigger(delay, err_str, model_name=model)
+                    msg = QuotaCooldown.get_friendly_message(model)
                     logger.warning(
-                        f"429 RESOURCE_EXHAUSTED encountered on '{model}'. Shared quota exhausted. "
+                        f"429 RESOURCE_EXHAUSTED encountered on '{model}'. Quota limit recorded. "
                         f"Halting all model fallbacks to preserve API key. Cooldown: {delay}s."
                     )
                     raise RuntimeError(msg) from e
 
-                # If 503 (demand spike) or 404 (not found), try next model
+                # If 503 (demand spike) or 404 (not found), try next available candidate
                 if "503" in err_str or "404" in err_str or "UNAVAILABLE" in err_str or "NOT_FOUND" in err_str:
                     logger.warning(f"Model '{model}' returned 503/404 ({err_str[:80]}). Attempting failover...")
                     if idx < len(candidates) - 1:
@@ -373,8 +589,9 @@ class GeminiService:
             except Exception as e:
                 if _is_429_error(e):
                     delay = _parse_retry_delay(str(e))
-                    QuotaCooldown.trigger(delay, str(e))
-                    raise RuntimeError(QuotaCooldown.get_friendly_message()) from e
+                    ModelQuotaManager.record_quota_error(model, delay, str(e))
+                    QuotaCooldown.trigger(delay, str(e), model_name=model)
+                    raise RuntimeError(QuotaCooldown.get_friendly_message(model)) from e
                 last_error = e
                 raise e
 

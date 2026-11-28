@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from google.genai.errors import ClientError, ServerError
 from core.config import AppConfig
-from core.gemini_client import GeminiService, QuotaCooldown
+from core.gemini_client import GeminiService, QuotaCooldown, ModelQuotaManager, PREFERRED_ACTIVE_MODELS
 
 
 def test_gemini_401_invalid_key():
@@ -93,3 +93,104 @@ def test_gemini_429_blocks_subsequent_calls():
     assert "429 RESOURCE_EXHAUSTED" in res["message"]
 
     QuotaCooldown.reset()
+
+
+def test_flash_lite_models_configured():
+    """Verify gemini-3.5-flash-lite and gemini-3.1-flash-lite are in default & preferred lists."""
+    assert "gemini-3.5-flash-lite" in AppConfig.DEFAULT_FLASH_MODELS
+    assert "gemini-3.1-flash-lite" in AppConfig.DEFAULT_FLASH_MODELS
+    assert "gemini-3.5-flash-lite" in PREFERRED_ACTIVE_MODELS
+    assert "gemini-3.1-flash-lite" in PREFERRED_ACTIVE_MODELS
+
+
+def test_discover_models_requires_generate_content():
+    """Verify discover_models dynamically filters models without generateContent capability."""
+    mock_client = MagicMock()
+
+    m_valid1 = MagicMock()
+    m_valid1.name = "models/gemini-3.5-flash-lite"
+    m_valid1.supported_actions = ["generateContent", "countTokens"]
+
+    m_valid2 = MagicMock()
+    m_valid2.name = "models/gemini-3.1-flash-lite"
+    m_valid2.supported_actions = ["generateContent"]
+
+    m_no_generate = MagicMock()
+    m_no_generate.name = "models/gemini-embedding-001"
+    m_no_generate.supported_actions = ["embedContent"]
+
+    m_deprecated = MagicMock()
+    m_deprecated.name = "models/gemini-1.5-flash"
+    m_deprecated.supported_actions = ["generateContent"]
+
+    mock_client.models.list.return_value = [m_valid1, m_valid2, m_no_generate, m_deprecated]
+
+    discovered = GeminiService.discover_models(client=mock_client)
+    assert "gemini-3.5-flash-lite" in discovered
+    assert "gemini-3.1-flash-lite" in discovered
+    assert "gemini-embedding-001" not in discovered
+    assert "gemini-1.5-flash" not in discovered
+
+
+def test_per_model_quota_isolation():
+    """Verify quota errors are tracked separately per model; exhausting one model does not exhaust another."""
+    ModelQuotaManager.reset()
+
+    # Record 429 daily exhaustion for gemini-3.8-flash
+    ModelQuotaManager.record_quota_error(
+        "gemini-3.8-flash",
+        86400.0,
+        "429 Quota exceeded for quota metric 'generate-content-requests-per-day' per day.",
+    )
+
+    # 3.8-flash should be marked daily exhausted
+    assert ModelQuotaManager.is_daily_exhausted("gemini-3.8-flash") is True
+    status_38 = ModelQuotaManager.get_model_status("gemini-3.8-flash")
+    assert status_38["status"] == "daily_exhausted"
+    assert status_38["can_use"] is False
+
+    # 3.5-flash-lite and 3.1-flash-lite must remain available
+    assert ModelQuotaManager.is_daily_exhausted("gemini-3.5-flash-lite") is False
+    status_35_lite = ModelQuotaManager.get_model_status("gemini-3.5-flash-lite")
+    assert status_35_lite["status"] == "available"
+    assert status_35_lite["can_use"] is True
+
+    assert ModelQuotaManager.is_daily_exhausted("gemini-3.1-flash-lite") is False
+    status_31_lite = ModelQuotaManager.get_model_status("gemini-3.1-flash-lite")
+    assert status_31_lite["status"] == "available"
+    assert status_31_lite["can_use"] is True
+
+    ModelQuotaManager.reset()
+
+
+def test_daily_quota_exhaustion_blocks_automatic_retry():
+    """Verify models with exhausted daily quotas are not automatically retried."""
+    ModelQuotaManager.reset()
+    mock_client = MagicMock()
+    mock_call = MagicMock()
+
+    # Mark 3.8-flash as daily exhausted
+    ModelQuotaManager.record_quota_error("gemini-3.8-flash", 86400.0, "Daily quota exceeded (requests per day).")
+
+    # Calling with primary model 3.8-flash must immediately raise error without invoking network call
+    with pytest.raises(RuntimeError) as exc_info:
+        GeminiService._execute_with_fallback(mock_client, "gemini-3.8-flash", mock_call)
+
+    assert "daily quota limit exceeded" in str(exc_info.value).lower()
+    assert mock_call.call_count == 0
+
+    # Clean up
+    ModelQuotaManager.reset()
+
+
+def test_select_and_save_active_model():
+    """Verify selecting and saving an active model."""
+    orig = AppConfig.get_active_model()
+    try:
+        AppConfig.set_active_model("gemini-3.5-flash-lite")
+        assert AppConfig.get_active_model() == "gemini-3.5-flash-lite"
+
+        AppConfig.set_active_model("gemini-3.1-flash-lite")
+        assert AppConfig.get_active_model() == "gemini-3.1-flash-lite"
+    finally:
+        AppConfig.set_active_model(orig)

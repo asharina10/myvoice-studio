@@ -53,6 +53,10 @@ def test_vercel_api_models():
     assert status == "200 OK"
     assert data["success"] is True
     assert "gemini-3.8-flash" in data["supported_models"]
+    assert "gemini-3.5-flash-lite" in data["supported_models"]
+    assert "gemini-3.1-flash-lite" in data["supported_models"]
+    assert "model_quota_status" in data
+    assert data["model_quota_status"]["gemini-3.5-flash-lite"]["can_use"] is True
 
 
 def test_vercel_api_settings():
@@ -278,10 +282,12 @@ def test_vercel_api_test_connection_endpoint():
 
 
 def test_vercel_api_set_model_endpoint():
-    status, headers, data = run_wsgi_request("POST", "/api/set-model", {"model_name": "gemini-3.7-flash"})
+    status, headers, data = run_wsgi_request("POST", "/api/set-model", {"model_name": "gemini-3.5-flash-lite"})
     assert status == "200 OK"
     assert data["success"] is True
-    assert data["active_model"] == "gemini-3.7-flash"
+    assert data["active_model"] == "gemini-3.5-flash-lite"
+    assert "model_quota_status" in data
+    assert data["model_quota_status"]["gemini-3.5-flash-lite"]["can_use"] is True
 
     # Reset back to gemini-3.8-flash
     run_wsgi_request("POST", "/api/set-model", {"model_name": "gemini-3.8-flash"})

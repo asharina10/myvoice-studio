@@ -744,6 +744,16 @@ def create_app() -> gr.Blocks:
             active_m = AppConfig.get_active_model()
             if active_m not in models:
                 models = [active_m] + models
+
+            # Format per-model quota status
+            quota_status = res.get("model_quota_status") or {}
+            if quota_status:
+                status_text += "\n\n**📊 Per-Model Quota & Availability:**\n"
+                for m in models:
+                    st = quota_status.get(m, {})
+                    lbl = st.get("status_label", "🟢 Available")
+                    status_text += f"- `{m}`: {lbl}\n"
+
             return status_text, gr.update(choices=models, value=active_m), build_status_header(None)
 
         test_key_btn.click(fn=handle_test_key, inputs=api_key_box, outputs=[api_test_status, model_dropdown, status_bar])
