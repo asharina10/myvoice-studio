@@ -2,8 +2,12 @@
 Unit tests for Vercel Serverless WSGI Application (api/index.py)
 """
 
+import base64
 import io
 import json
+import numpy as np
+import soundfile as sf
+from unittest.mock import MagicMock, patch
 from api.index import app
 
 
@@ -61,6 +65,88 @@ def test_vercel_api_voice_models():
     assert status == "200 OK"
     assert data["success"] is True
     assert "models" in data["report"]
+
+
+def test_vercel_api_generate_pptx():
+    slides = [
+        {"title": "API Slide 1", "bullet_points": ["Point A", "Point B"], "explanation": "Core point"},
+        {"title": "API Slide 2", "bullet_points": ["Point C", "Point D"], "explanation": "Final point"},
+    ]
+    status, headers, data = run_wsgi_request("POST", "/api/generate-pptx", {"slides": slides, "topic": "Vercel Test"})
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert "pptx_base64" in data
+    assert data["filename"].endswith(".pptx")
+    # Verify valid base64
+    raw = base64.b64decode(data["pptx_base64"])
+    assert len(raw) > 5000  # valid pptx binary size
+
+
+def test_vercel_api_render_slide_images():
+    slides = [
+        {"title": "Image Slide", "bullet_points": ["Preview check"], "explanation": "Generates PNG preview"},
+    ]
+    status, headers, data = run_wsgi_request("POST", "/api/render-slide-images", {"slides": slides, "topic": "Image Test"})
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert len(data["images"]) == 1
+    assert data["images"][0].startswith("data:image/png;base64,")
+
+
+def test_vercel_api_generate_subtitles():
+    timed = [
+        {"slide_number": 1, "script": "Testing subtitle generation on Vercel.", "start_time": 0.0, "duration": 3.0},
+    ]
+    status, headers, data = run_wsgi_request("POST", "/api/generate-subtitles", {"timed_slides": timed})
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert "-->" in data["srt"]
+    assert "WEBVTT" in data["vtt"]
+
+
+def test_vercel_api_synthesize_audio():
+    status, headers, data = run_wsgi_request("POST", "/api/synthesize-audio", {"text": "Welcome to Vercel audio synthesis."})
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert data["audio_base64"].startswith("data:audio/wav;base64,")
+    assert data["duration"] > 0
+
+
+def test_vercel_api_validate_audio():
+    # Create sample WAV bytes
+    bio = io.BytesIO()
+    sr = 24000
+    t = np.linspace(0, 10.0, int(sr * 10.0), endpoint=False)
+    wave = (0.3 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+    sf.write(bio, wave, sr, format="WAV")
+    b64_audio = base64.b64encode(bio.getvalue()).decode("utf-8")
+
+    status, headers, data = run_wsgi_request("POST", "/api/validate-audio", {"audio_base64": b64_audio})
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert data["validation"]["duration"] == 10.0
+
+
+def test_vercel_api_save_list_delete_project():
+    # Save
+    status, headers, data = run_wsgi_request("POST", "/api/save-project", {
+        "name": "Vercel Session Project",
+        "topic": "Vercel Integration",
+        "settings": {"lang": "English"},
+        "slides": [{"title": "Saved Slide"}],
+    })
+    assert status == "200 OK"
+    p_id = data["project_id"]
+
+    # List
+    status, headers, data_list = run_wsgi_request("GET", "/api/list-projects")
+    assert status == "200 OK"
+    assert any(p["id"] == p_id for p in data_list["projects"])
+
+    # Delete
+    status, headers, data_del = run_wsgi_request("POST", "/api/delete-project", {"project_id": p_id})
+    assert status == "200 OK"
+    assert data_del["success"] is True
 
 
 def test_vercel_api_404_not_found():

@@ -1,23 +1,28 @@
 """
 MyVoice Studio - Vercel Serverless Function API Entrypoint
 Provides high-performance, stateless REST endpoints for AI presentation generation,
-slide narration, script editing, and voice model evaluations on Vercel Functions.
+PowerPoint (.pptx) download, slide image previews, slide narration, conversational script editing,
+neural audio synthesis, synchronized subtitles (SRT/VTT), voice validation, and project management.
 """
 
+import base64
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
-from urllib.parse import parse_qs
 
 # Ensure core modules are discoverable on Vercel runtime
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.config import AppConfig
+from core.config import AppConfig, PROJECTS_DIR
 from core.gemini_client import GeminiService, QuotaCooldown
-from core.voice_cloning import VoiceModelEvaluator
+from core.ppt_generator import PowerPointGenerator
+from core.video_generator import SubtitleGenerator
+from core.voice_cloning import AudioValidator, VoiceModelEvaluator, VoiceSynthesisEngine
+from core.storage import ProjectStorage
 
 
 def json_response(start_response, status_code: int, data: dict):
@@ -134,6 +139,52 @@ def app(environ, start_response):
             )
             return json_response(start_response, 200, {"success": True, "data": res})
 
+        # Route: POST /api/generate-pptx
+        if path == "/api/generate-pptx" and method == "POST":
+            slides = body_data.get("slides", [])
+            topic = body_data.get("topic", "Presentation").strip()
+            theme_name = body_data.get("theme_name", "Classic Tech Blue")
+            if not slides:
+                return json_response(start_response, 400, {"success": False, "error": "Slides data is required."})
+
+            with tempfile.NamedTemporaryFile(suffix=".pptx", delete=False) as tf:
+                temp_pptx = tf.name
+
+            try:
+                PowerPointGenerator.create_presentation(slides, topic, temp_pptx, theme_name)
+                with open(temp_pptx, "rb") as f:
+                    pptx_bytes = f.read()
+                b64_str = base64.b64encode(pptx_bytes).decode("utf-8")
+                safe_name = "".join(c for c in topic if c.isalnum() or c in (" ", "_", "-")).strip().replace(" ", "_")
+                return json_response(
+                    start_response,
+                    200,
+                    {
+                        "success": True,
+                        "filename": f"{safe_name or 'presentation'}.pptx",
+                        "pptx_base64": b64_str,
+                    },
+                )
+            finally:
+                if os.path.exists(temp_pptx):
+                    os.unlink(temp_pptx)
+
+        # Route: POST /api/render-slide-images
+        if path == "/api/render-slide-images" and method == "POST":
+            slides = body_data.get("slides", [])
+            topic = body_data.get("topic", "Presentation").strip()
+            theme_name = body_data.get("theme_name", "Classic Tech Blue")
+            if not slides:
+                return json_response(start_response, 400, {"success": False, "error": "Slides data is required."})
+
+            with tempfile.TemporaryDirectory() as td:
+                img_paths = PowerPointGenerator.render_slide_images(slides, topic, td, theme_name, width=1280, height=720)
+                images_b64 = []
+                for p in img_paths:
+                    with open(p, "rb") as im_f:
+                        images_b64.append("data:image/png;base64," + base64.b64encode(im_f.read()).decode("utf-8"))
+            return json_response(start_response, 200, {"success": True, "images": images_b64})
+
         # Route: POST /api/generate-narration
         if path == "/api/generate-narration" and method == "POST":
             slide = body_data.get("slide", {})
@@ -173,6 +224,108 @@ def app(environ, start_response):
             )
             return json_response(start_response, 200, {"success": True, "revised_script": revised})
 
+        # Route: POST /api/synthesize-audio
+        if path == "/api/synthesize-audio" and method == "POST":
+            text = body_data.get("text", "").strip()
+            if not text:
+                return json_response(start_response, 400, {"success": False, "error": "Narration text is required."})
+
+            language = body_data.get("language", "English")
+            gender = body_data.get("gender", "male")
+            speed = float(body_data.get("speed_multiplier", 1.0))
+
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                temp_wav = tf.name
+
+            try:
+                res = VoiceSynthesisEngine.synthesize_speech(
+                    text=text,
+                    output_path=temp_wav,
+                    language=language,
+                    gender=gender,
+                    speed_multiplier=speed,
+                )
+                with open(temp_wav, "rb") as f:
+                    wav_b64 = base64.b64encode(f.read()).decode("utf-8")
+                return json_response(
+                    start_response,
+                    200,
+                    {
+                        "success": True,
+                        "audio_base64": f"data:audio/wav;base64,{wav_b64}",
+                        "duration": res["duration"],
+                        "voice_used": res.get("voice_used"),
+                    },
+                )
+            finally:
+                if os.path.exists(temp_wav):
+                    os.unlink(temp_wav)
+
+        # Route: POST /api/generate-subtitles
+        if path == "/api/generate-subtitles" and method == "POST":
+            timed_slides = body_data.get("timed_slides", [])
+            if not timed_slides:
+                return json_response(start_response, 400, {"success": False, "error": "Timed slides are required."})
+
+            with tempfile.TemporaryDirectory() as td:
+                srt_path = os.path.join(td, "subtitles.srt")
+                vtt_path = os.path.join(td, "subtitles.vtt")
+                SubtitleGenerator.generate_subtitles(timed_slides, srt_path, vtt_path)
+                with open(srt_path, "r", encoding="utf-8") as f:
+                    srt_text = f.read()
+                with open(vtt_path, "r", encoding="utf-8") as f:
+                    vtt_text = f.read()
+
+            return json_response(start_response, 200, {"success": True, "srt": srt_text, "vtt": vtt_text})
+
+        # Route: POST /api/validate-audio
+        if path == "/api/validate-audio" and method == "POST":
+            audio_base64 = body_data.get("audio_base64", "")
+            if not audio_base64:
+                return json_response(start_response, 400, {"success": False, "error": "No audio provided."})
+
+            if "," in audio_base64:
+                audio_base64 = audio_base64.split(",", 1)[1]
+
+            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+                temp_audio = tf.name
+
+            try:
+                raw_bytes = base64.b64decode(audio_base64)
+                with open(temp_audio, "wb") as f:
+                    f.write(raw_bytes)
+                report = AudioValidator.validate_audio(temp_audio)
+                return json_response(start_response, 200, {"success": True, "validation": report})
+            finally:
+                if os.path.exists(temp_audio):
+                    os.unlink(temp_audio)
+
+        # Route: POST /api/save-project
+        if path == "/api/save-project" and method == "POST":
+            name = body_data.get("name", "Lesson Project")
+            topic = body_data.get("topic", "")
+            settings = body_data.get("settings", {})
+            slides = body_data.get("slides", [])
+            narrations = body_data.get("narrations", [])
+
+            p_id = ProjectStorage.create_project(name=name, topic=topic, settings=settings)
+            if slides:
+                ProjectStorage.save_slides(p_id, slides)
+            if narrations:
+                ProjectStorage.save_narrations(p_id, narrations)
+            return json_response(start_response, 200, {"success": True, "project_id": p_id})
+
+        # Route: GET /api/list-projects
+        if path == "/api/list-projects":
+            projs = ProjectStorage.list_projects()
+            return json_response(start_response, 200, {"success": True, "projects": projs})
+
+        # Route: POST /api/delete-project
+        if path == "/api/delete-project" and method == "POST":
+            p_id = body_data.get("project_id", "")
+            deleted = ProjectStorage.delete_project(p_id)
+            return json_response(start_response, 200, {"success": deleted})
+
         # 404 Not Found
         return json_response(
             start_response,
@@ -185,9 +338,17 @@ def app(environ, start_response):
                     "GET /api/models",
                     "GET /api/settings",
                     "GET /api/voice-models",
+                    "GET /api/list-projects",
                     "POST /api/generate-content",
+                    "POST /api/generate-pptx",
+                    "POST /api/render-slide-images",
                     "POST /api/generate-narration",
                     "POST /api/edit-script",
+                    "POST /api/synthesize-audio",
+                    "POST /api/generate-subtitles",
+                    "POST /api/validate-audio",
+                    "POST /api/save-project",
+                    "POST /api/delete-project",
                 ],
             },
         )

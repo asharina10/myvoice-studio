@@ -62,10 +62,10 @@
       background: transparent;
       border: 1px solid transparent;
       color: var(--muted);
-      padding: 8px 18px;
+      padding: 8px 16px;
       border-radius: 8px;
       cursor: pointer;
-      font-size: 14px;
+      font-size: 13px;
       font-weight: 600;
       transition: all 0.2s;
     }
@@ -81,7 +81,7 @@
     }
     .form-group { margin-bottom: 16px; }
     label { display: block; font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
-    input[type="text"], select, textarea {
+    input[type="text"], input[type="number"], select, textarea {
       width: 100%;
       background: #1e293b;
       border: 1px solid #334155;
@@ -97,9 +97,9 @@
       background: var(--primary);
       color: white;
       border: none;
-      padding: 12px 24px;
+      padding: 11px 22px;
       border-radius: 8px;
-      font-size: 15px;
+      font-size: 14px;
       font-weight: 600;
       cursor: pointer;
       transition: background 0.2s;
@@ -128,9 +128,12 @@
     .alert { padding: 12px 16px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; }
     .alert-info { background: #1e293b; border-left: 4px solid var(--secondary); color: #e2e8f0; }
     .alert-error { background: #3b0764; border-left: 4px solid #f43f5e; color: #fecdd3; }
+    .alert-success { background: #064e3b; border-left: 4px solid var(--accent); color: #a7f3d0; }
     table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 13px; }
     th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid #1f2937; }
     th { background: #1e293b; color: var(--secondary); }
+    .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-top: 16px; }
+    .gallery-img { width: 100%; border-radius: 8px; border: 1px solid #334155; box-shadow: 0 4px 6px rgba(0,0,0,0.3); }
   </style>
 </head>
 <body>
@@ -156,12 +159,15 @@
 
   <!-- TABS NAVIGATION -->
   <div class="tabs">
-    <button class="tab-btn active" onclick="switchTab('tab-create')">1. Create Video Lesson</button>
-    <button class="tab-btn" onclick="switchTab('tab-slides')">2. Slides Preview</button>
-    <button class="tab-btn" onclick="switchTab('tab-narration')">3. Narration Studio</button>
-    <button class="tab-btn" onclick="switchTab('tab-script')">4. Conversational Editor</button>
-    <button class="tab-btn" onclick="switchTab('tab-voice')">5. Voice Cloning Models</button>
-    <button class="tab-btn" onclick="switchTab('tab-diagnostics')">6. API & Settings</button>
+    <button class="tab-btn active" onclick="switchTab(event, 'tab-create')">1. Create Video Lesson</button>
+    <button class="tab-btn" onclick="switchTab(event, 'tab-slides')">2. PowerPoint & Slides</button>
+    <button class="tab-btn" onclick="switchTab(event, 'tab-narration')">3. Narration Studio</button>
+    <button class="tab-btn" onclick="switchTab(event, 'tab-script')">4. Conversational Editor</button>
+    <button class="tab-btn" onclick="switchTab(event, 'tab-voice')">5. My Voice Profiles</button>
+    <button class="tab-btn" onclick="switchTab(event, 'tab-audio')">6. Audio Synthesis</button>
+    <button class="tab-btn" onclick="switchTab(event, 'tab-subtitles')">7. Subtitles & Video</button>
+    <button class="tab-btn" onclick="switchTab(event, 'tab-projects')">8. My Projects</button>
+    <button class="tab-btn" onclick="switchTab(event, 'tab-diagnostics')">9. Settings & Diagnostics</button>
   </div>
 
   <!-- TAB 1: CREATE VIDEO -->
@@ -231,11 +237,24 @@
     </div>
   </div>
 
-  <!-- TAB 2: SLIDES PREVIEW -->
+  <!-- TAB 2: SLIDES & PPTX -->
   <div id="tab-slides" class="tab-content">
     <div class="card">
-      <h2 style="font-size: 18px; margin-bottom: 12px;">📊 Structured Presentation Slides</h2>
-      <div id="slides-container">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+        <h2 style="font-size: 18px;">📊 PowerPoint Presentation & Preview Deck</h2>
+        <div style="display: flex; gap: 10px; align-items: center;">
+          <select id="theme-select" style="width: auto; padding: 6px 12px;">
+            <option value="Classic Tech Blue">Theme: Classic Tech Blue</option>
+            <option value="Modern Minimalist">Theme: Modern Minimalist</option>
+            <option value="Deep Academic">Theme: Deep Academic</option>
+          </select>
+          <button class="btn-primary" onclick="handleDownloadPPTX()">📥 Download .PPTX</button>
+          <button class="btn-secondary" onclick="handleRenderImages()">🖼️ Render 1080p Previews</button>
+        </div>
+      </div>
+      <div id="pptx-status"></div>
+      <div id="image-gallery-container" class="gallery-grid"></div>
+      <div id="slides-container" style="margin-top: 20px;">
         <p style="color: var(--muted);">No presentation generated yet. Return to Tab 1 to generate.</p>
       </div>
     </div>
@@ -246,15 +265,17 @@
     <div class="card">
       <h2 style="font-size: 18px; margin-bottom: 12px;">🎙️ Slide-Wise Conversational Narration</h2>
       <div class="form-group">
-        <label>Select Slide to Narrate</label>
+        <label>Select Slide to Inspect & Narrate</label>
         <select id="narration-slide-select" onchange="displaySelectedNarration()"></select>
       </div>
       <div class="form-group">
-        <label>Teaching Narration Script</label>
+        <label>Spoken Teaching Narration Script (Conversational Speech)</label>
         <textarea id="narration-script-box" rows="5"></textarea>
       </div>
-      <div style="display: flex; gap: 10px;">
+      <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
         <button class="btn-primary" onclick="handleGenerateNarration()">✨ Generate Slide Narration</button>
+        <button class="btn-secondary" onclick="handleGenerateAllNarrations()">⚡ Generate All Slides</button>
+        <span id="narration-stats" style="color: var(--muted); font-size: 13px;">Estimated Duration: ~0s | Word Count: 0 words</span>
       </div>
       <div id="narration-status" style="margin-top: 12px;"></div>
     </div>
@@ -289,18 +310,86 @@
     </div>
   </div>
 
-  <!-- TAB 5: VOICE CLONING BENCHMARK -->
+  <!-- TAB 5: MY VOICE PROFILES -->
   <div id="tab-voice" class="tab-content">
     <div class="card">
-      <h2 style="font-size: 18px; margin-bottom: 12px;">🔬 Technical Evaluation: Voice Cloning Models (F5-TTS, Qwen3, CosyVoice, Edge-TTS)</h2>
-      <div class="alert alert-info">
-        <strong>Deployment Insight:</strong> On serverless platforms (like Vercel), speech synthesis and video rendering run via fast API integration, while full heavy GPU flow matching (F5-TTS) connects to a dedicated GPU runner.
+      <h2 style="font-size: 18px; margin-bottom: 12px;">🎤 Personal Voice Profiles & Audio Validation</h2>
+      <div class="grid-2">
+        <div>
+          <div class="form-group">
+            <label>Upload Voice Recording (WAV or MP3)</label>
+            <input type="file" id="voice-upload-input" accept="audio/*" />
+          </div>
+          <button class="btn-primary" onclick="handleValidateAudioFile()">🔍 Validate Audio Quality & SNR</button>
+          <div id="validation-report-container" style="margin-top: 14px;"></div>
+        </div>
+        <div>
+          <h3 style="font-size: 15px; color: var(--secondary); margin-bottom: 8px;">Recording Quality Guidelines</h3>
+          <ul style="font-size: 13px; color: #94a3b8; margin-left: 18px; line-height: 1.8;">
+            <li>Record in a quiet room with minimal echo.</li>
+            <li>Keep microphone 3–5 inches from mouth.</li>
+            <li>Speak continuously for 15–30 seconds.</li>
+            <li>Avoid clipping by keeping mic gain moderate.</li>
+          </ul>
+        </div>
       </div>
+      <hr style="border: none; border-top: 1px solid var(--card-border); margin: 24px 0;" />
+      <h2 style="font-size: 18px; margin-bottom: 12px;">🔬 Technical Evaluation: Voice Cloning Models</h2>
       <div id="voice-models-table-container">Loading comparison matrix...</div>
     </div>
   </div>
 
-  <!-- TAB 6: DIAGNOSTICS & SETTINGS -->
+  <!-- TAB 6: AUDIO SYNTHESIS -->
+  <div id="tab-audio" class="tab-content">
+    <div class="card">
+      <h2 style="font-size: 18px; margin-bottom: 12px;">🎧 Slide Speech Audio Synthesis & Playback</h2>
+      <div class="grid-2">
+        <div class="form-group">
+          <label>Voice Gender Preference</label>
+          <select id="audio-gender-select">
+            <option value="male">Male (Valluvar / Prabhat)</option>
+            <option value="female">Female (Pallavi / Neerja)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Speech Speed Multiplier (0.8x to 1.3x)</label>
+          <input type="number" id="audio-speed-input" value="1.0" step="0.05" min="0.8" max="1.3" />
+        </div>
+      </div>
+      <button class="btn-primary" onclick="handleSynthesizeCurrentAudio()">🎙️ Synthesize Current Slide Audio</button>
+      <div id="audio-player-container" style="margin-top: 20px;"></div>
+    </div>
+  </div>
+
+  <!-- TAB 7: SUBTITLES & VIDEO -->
+  <div id="tab-subtitles" class="tab-content">
+    <div class="card">
+      <h2 style="font-size: 18px; margin-bottom: 12px;">🎬 Subtitles & Video Export Pipeline</h2>
+      <div class="alert alert-info">
+        <strong>Vercel Serverless Notice:</strong> Subtitle generation (.srt / .vtt) is fully supported on Vercel. Full 1080p MP4 video rendering requires local FFmpeg encoding on the desktop studio (<code>main.py</code>) or a dedicated GPU worker backend.
+      </div>
+      <div style="display: flex; gap: 10px; margin-top: 14px;">
+        <button class="btn-primary" onclick="handleGenerateSubtitles()">📄 Generate Synchronized Subtitles</button>
+      </div>
+      <div id="subtitles-download-container" style="margin-top: 18px;"></div>
+    </div>
+  </div>
+
+  <!-- TAB 8: MY PROJECTS -->
+  <div id="tab-projects" class="tab-content">
+    <div class="card">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+        <h2 style="font-size: 18px;">📁 Saved Projects Library (SQLite Session)</h2>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn-primary" onclick="handleSaveCurrentProject()">💾 Save Current Project</button>
+          <button class="btn-secondary" onclick="loadProjectsList()">🔄 Refresh Projects</button>
+        </div>
+      </div>
+      <div id="projects-table-container">No saved projects found in this session.</div>
+    </div>
+  </div>
+
+  <!-- TAB 9: DIAGNOSTICS & SETTINGS -->
   <div id="tab-diagnostics" class="tab-content">
     <div class="card">
       <h2 style="font-size: 18px; margin-bottom: 12px;">⚙️ Vercel System Diagnostics & Gemini Status</h2>
@@ -311,11 +400,12 @@
 
   <script>
     let currentSlides = [];
+    let currentNarrations = {};
 
-    function switchTab(tabId) {
+    function switchTab(evt, tabId) {
       document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
       document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-      event.target.classList.add('active');
+      evt.target.classList.add('active');
       document.getElementById(tabId).classList.add('active');
     }
 
@@ -367,7 +457,7 @@
 
         currentSlides = result.data.slides || [];
         renderSlides(currentSlides);
-        statusDiv.innerHTML = `<div class="alert alert-info">✅ Generated ${currentSlides.length} educational slides! Open Tab 2 to view.</div>`;
+        statusDiv.innerHTML = `<div class="alert alert-success">✅ Generated ${currentSlides.length} educational slides! Open Tab 2 to view.</div>`;
       } catch (err) {
         statusDiv.innerHTML = `<div class="alert alert-error">❌ Network error: ${err.message}</div>`;
       }
@@ -395,6 +485,20 @@
         `;
         container.appendChild(card);
       });
+      displaySelectedNarration();
+    }
+
+    function displaySelectedNarration() {
+      const select = document.getElementById('narration-slide-select');
+      const slideIdx = parseInt(select.value || '0');
+      const script = currentNarrations[slideIdx] || (currentSlides[slideIdx] ? currentSlides[slideIdx].explanation || "" : "");
+      document.getElementById('narration-script-box').value = script;
+      document.getElementById('editor-orig-script').value = script;
+      document.getElementById('editor-revised-script').value = script;
+
+      const words = script.split(/\s+/).filter(Boolean).length;
+      const dur = Math.max(5, Math.round(words / 2.3));
+      document.getElementById('narration-stats').innerText = `Estimated Duration: ~${dur}s | Word Count: ${words} words`;
     }
 
     async function handleGenerateNarration() {
@@ -423,16 +527,29 @@
         });
         const data = await res.json();
         if (data.success) {
-          document.getElementById('narration-script-box').value = data.narration;
-          document.getElementById('editor-orig-script').value = data.narration;
-          document.getElementById('editor-revised-script').value = data.narration;
-          status.innerHTML = '<div class="alert alert-info">✅ Narration ready!</div>';
+          currentNarrations[slideIdx] = data.narration;
+          displaySelectedNarration();
+          status.innerHTML = '<div class="alert alert-success">✅ Narration ready!</div>';
         } else {
           status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
         }
       } catch (err) {
         status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
       }
+    }
+
+    async function handleGenerateAllNarrations() {
+      if (!currentSlides.length) {
+        alert("Please generate presentation slides first.");
+        return;
+      }
+      const status = document.getElementById('narration-status');
+      status.innerHTML = `<div class="alert alert-info">⏳ Generating narrations for all ${currentSlides.length} slides...</div>`;
+      for (let i = 0; i < currentSlides.length; i++) {
+        document.getElementById('narration-slide-select').value = i;
+        await handleGenerateNarration();
+      }
+      status.innerHTML = '<div class="alert alert-success">✅ Generated narrations for all slides!</div>';
     }
 
     async function handleApplyEdit() {
@@ -460,13 +577,267 @@
         const data = await res.json();
         if (data.success) {
           document.getElementById('editor-revised-script').value = data.revised_script;
-          status.innerHTML = '<div class="alert alert-info">✅ Script revised!</div>';
+          const slideIdx = parseInt(document.getElementById('narration-slide-select').value || '0');
+          currentNarrations[slideIdx] = data.revised_script;
+          status.innerHTML = '<div class="alert alert-success">✅ Script revised successfully!</div>';
         } else {
           status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
         }
       } catch (err) {
         status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
       }
+    }
+
+    async function handleDownloadPPTX() {
+      if (!currentSlides.length) {
+        alert("Please generate slides first in Tab 1.");
+        return;
+      }
+      const status = document.getElementById('pptx-status');
+      status.innerHTML = '<div class="alert alert-info">⏳ Building 16:9 PowerPoint file...</div>';
+
+      try {
+        const payload = {
+          slides: currentSlides,
+          topic: document.getElementById('topic-input').value || 'Presentation',
+          theme_name: document.getElementById('theme-select').value
+        };
+        const res = await fetch('/api/generate-pptx', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          const link = document.createElement('a');
+          link.href = 'data:application/vnd.openxmlformats-officedocument.presentationml.presentation;base64,' + data.pptx_base64;
+          link.download = data.filename || 'presentation.pptx';
+          link.click();
+          status.innerHTML = '<div class="alert alert-success">✅ Downloaded PowerPoint file (.pptx)!</div>';
+        } else {
+          status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+        }
+      } catch (err) {
+        status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
+
+    async function handleRenderImages() {
+      if (!currentSlides.length) {
+        alert("Please generate slides first in Tab 1.");
+        return;
+      }
+      const status = document.getElementById('pptx-status');
+      status.innerHTML = '<div class="alert alert-info">⏳ Rendering 1080p slide preview images...</div>';
+
+      try {
+        const payload = {
+          slides: currentSlides,
+          topic: document.getElementById('topic-input').value || 'Presentation',
+          theme_name: document.getElementById('theme-select').value
+        };
+        const res = await fetch('/api/render-slide-images', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          const gallery = document.getElementById('image-gallery-container');
+          gallery.innerHTML = '';
+          data.images.forEach((imgData, i) => {
+            const img = document.createElement('img');
+            img.src = imgData;
+            img.className = 'gallery-img';
+            img.alt = `Slide ${i + 1}`;
+            gallery.appendChild(img);
+          });
+          status.innerHTML = `<div class="alert alert-success">✅ Rendered ${data.images.length} high-definition preview slides!</div>`;
+        } else {
+          status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+        }
+      } catch (err) {
+        status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
+
+    async function handleSynthesizeCurrentAudio() {
+      const script = document.getElementById('narration-script-box').value.trim();
+      const container = document.getElementById('audio-player-container');
+      if (!script) {
+        alert("Narration script is empty. Please enter or generate narration script first.");
+        return;
+      }
+      container.innerHTML = '<div class="alert alert-info">⏳ Synthesizing neural speech audio...</div>';
+
+      try {
+        const payload = {
+          text: script,
+          language: document.getElementById('language-select').value,
+          gender: document.getElementById('audio-gender-select').value,
+          speed_multiplier: document.getElementById('audio-speed-input').value
+        };
+        const res = await fetch('/api/synthesize-audio', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          container.innerHTML = `
+            <div class="alert alert-success">✅ Audio synthesized successfully! Duration: ${data.duration}s</div>
+            <div style="margin-top: 10px;">
+              <audio controls autoplay src="${data.audio_base64}" style="width: 100%;"></audio>
+            </div>
+            <div style="margin-top: 10px;">
+              <a href="${data.audio_base64}" download="slide_narration.wav" class="btn-secondary" style="display: inline-block; text-decoration: none;">📥 Download Slide WAV</a>
+            </div>
+          `;
+        } else {
+          container.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+        }
+      } catch (err) {
+        container.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
+
+    async function handleGenerateSubtitles() {
+      if (!currentSlides.length) {
+        alert("Please generate slides and narrations first.");
+        return;
+      }
+      const timed = currentSlides.map((s, idx) => {
+        const script = currentNarrations[idx] || s.explanation || s.title;
+        const words = script.split(/\s+/).filter(Boolean).length;
+        const dur = Math.max(4, Math.round(words / 2.3));
+        return {
+          slide_number: s.slide_number,
+          script: script,
+          start_time: idx * 5.0,
+          duration: dur
+        };
+      });
+
+      const container = document.getElementById('subtitles-download-container');
+      container.innerHTML = '<div class="alert alert-info">⏳ Formatting SRT & WebVTT subtitles...</div>';
+
+      try {
+        const res = await fetch('/api/generate-subtitles', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ timed_slides: timed })
+        });
+        const data = await res.json();
+        if (data.success) {
+          const srtBlob = 'data:text/plain;charset=utf-8,' + encodeURIComponent(data.srt);
+          const vttBlob = 'data:text/vtt;charset=utf-8,' + encodeURIComponent(data.vtt);
+          container.innerHTML = `
+            <div class="alert alert-success">✅ Subtitles generated!</div>
+            <div style="display: flex; gap: 10px; margin-top: 10px;">
+              <a href="${srtBlob}" download="subtitles.srt" class="btn-primary" style="text-decoration: none;">📥 Download Subtitles (.SRT)</a>
+              <a href="${vttBlob}" download="subtitles.vtt" class="btn-secondary" style="text-decoration: none;">📥 Download WebVTT (.VTT)</a>
+            </div>
+          `;
+        }
+      } catch (err) {
+        container.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
+
+    async function handleValidateAudioFile() {
+      const fileInput = document.getElementById('voice-upload-input');
+      const container = document.getElementById('validation-report-container');
+      if (!fileInput.files.length) {
+        alert("Please select an audio file first.");
+        return;
+      }
+      container.innerHTML = '<div class="alert alert-info">⏳ Analyzing audio SNR, sample rate, and energy...</div>';
+
+      const file = fileInput.files[0];
+      const reader = new FileReader();
+      reader.onload = async function() {
+        try {
+          const res = await fetch('/api/validate-audio', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ audio_base64: reader.result })
+          });
+          const data = await res.json();
+          if (data.success) {
+            const v = data.validation;
+            container.innerHTML = `
+              <div class="card" style="background: #0f172a; margin-top: 10px;">
+                <h4 style="color: var(--secondary); margin-bottom: 8px;">Audio Quality Report: ${v.is_valid ? '🟢 VALID' : '🔴 INVALID'}</h4>
+                <p><strong>Duration:</strong> ${v.duration}s | <strong>Sample Rate:</strong> ${v.sample_rate} Hz</p>
+                <p><strong>Quality Score:</strong> <span style="color: #34d399;">${v.quality_score}%</span> | <strong>Clipping:</strong> ${v.clipping ? 'Yes (Lower mic gain)' : 'None'}</p>
+                <p style="margin-top: 6px; font-style: italic; color: #94a3b8;">${v.recommendation || ''}</p>
+              </div>
+            `;
+          } else {
+            container.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+          }
+        } catch (err) {
+          container.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    async function handleSaveCurrentProject() {
+      const topic = document.getElementById('topic-input').value.trim();
+      if (!topic) {
+        alert("Please generate a presentation first before saving.");
+        return;
+      }
+      const payload = {
+        name: `${topic.slice(0, 30)} Lesson`,
+        topic: topic,
+        settings: {
+          language: document.getElementById('language-select').value,
+          style: document.getElementById('style-select').value
+        },
+        slides: currentSlides
+      };
+      const res = await fetch('/api/save-project', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.success) {
+        alert("Project saved successfully to session database!");
+        loadProjectsList();
+      }
+    }
+
+    async function loadProjectsList() {
+      try {
+        const res = await fetch('/api/list-projects');
+        const data = await res.json();
+        const container = document.getElementById('projects-table-container');
+        if (data.success && data.projects.length) {
+          let html = '<table><thead><tr><th>ID</th><th>Project Name</th><th>Topic</th><th>Stage</th><th>Action</th></tr></thead><tbody>';
+          data.projects.forEach(p => {
+            html += `<tr><td>${p.id}</td><td><strong>${p.name}</strong></td><td>${p.topic.slice(0, 25)}</td><td>${p.current_stage}</td><td><button class="btn-secondary" onclick="handleDeleteProject('${p.id}')">🗑️ Delete</button></td></tr>`;
+          });
+          html += '</tbody></table>';
+          container.innerHTML = html;
+        } else {
+          container.innerHTML = '<p style="color: var(--muted);">No saved projects found in this session.</p>';
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function handleDeleteProject(pId) {
+      if (!confirm("Are you sure you want to delete this project?")) return;
+      await fetch('/api/delete-project', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ project_id: pId })
+      });
+      loadProjectsList();
     }
 
     async function loadVoiceMatrix() {
@@ -486,9 +857,10 @@
       }
     }
 
-    // Auto load diagnostics and matrix
+    // Auto load diagnostics, projects, and matrix
     loadHealth();
     loadVoiceMatrix();
+    loadProjectsList();
   </script>
 </body>
 </html>
