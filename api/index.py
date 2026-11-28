@@ -19,7 +19,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.config import AppConfig, PROJECTS_DIR
+from core.config import AppConfig, PROJECTS_DIR, IS_SERVERLESS
 from core.gemini_client import GeminiService, QuotaCooldown
 from core.object_storage import CloudStorageManager
 from core.ppt_generator import PowerPointGenerator
@@ -80,34 +80,42 @@ def resolve_api_path(environ: dict) -> str:
     Handles /api, /api/index.py, query-string forwarding (:path*),
     and custom headers like HTTP_X_MATCHED_PATH.
     """
-    # 1. Check Vercel's original matched path header if provided
-    matched = environ.get("HTTP_X_MATCHED_PATH", "").split("?")[0].strip()
-    if matched and matched not in ("/api/index.py", "/api/index", "/api"):
-        path = matched
-    else:
-        # 2. Check query string parameters forwarded by Vercel rewrites (e.g. ?path=health)
-        qs = parse_qs(environ.get("QUERY_STRING", ""))
-        if "path" in qs and qs["path"][0]:
-            sub = qs["path"][0].strip("/")
-            path = f"/api/{sub}"
-        elif "__path" in qs and qs["__path"][0]:
-            sub = qs["__path"][0].strip("/")
-            path = f"/api/{sub}"
+    # 1. Check query string parameters forwarded by Vercel rewrites (e.g. ?path=test-connection)
+    qs = parse_qs(environ.get("QUERY_STRING", ""))
+    path = ""
+    for key in ("path", "__path"):
+        if key in qs and qs[key][0]:
+            sub = qs[key][0].strip("/")
+            if sub and ":path" not in sub and not sub.startswith("*"):
+                path = f"/api/{sub}"
+                break
+
+    # 2. Check Vercel's original matched path header if provided and valid
+    if not path:
+        matched = environ.get("HTTP_X_MATCHED_PATH", "").split("?")[0].strip()
+        if (
+            matched
+            and matched not in ("/api/index.py", "/api/index", "/api")
+            and ":path" not in matched
+            and not matched.endswith("*")
+        ):
+            path = matched
+
+    # 3. Check standard URI headers
+    if not path:
+        req_uri = environ.get("REQUEST_URI", "").split("?")[0].strip()
+        fwd_uri = environ.get("HTTP_X_FORWARDED_URI", "").split("?")[0].strip()
+        raw_uri = environ.get("RAW_URI", "").split("?")[0].strip()
+        candidates = [req_uri, fwd_uri, raw_uri]
+        valid = next(
+            (c for c in candidates if c and c not in ("/api/index.py", "/api/index", "/api", "/") and ":path" not in c),
+            None,
+        )
+        if valid:
+            path = valid
         else:
-            # 3. Check standard URI headers
-            req_uri = environ.get("REQUEST_URI", "").split("?")[0].strip()
-            fwd_uri = environ.get("HTTP_X_FORWARDED_URI", "").split("?")[0].strip()
-            raw_uri = environ.get("RAW_URI", "").split("?")[0].strip()
-            candidates = [req_uri, fwd_uri, raw_uri]
-            valid = next(
-                (c for c in candidates if c and c not in ("/api/index.py", "/api/index", "/api", "/")),
-                None,
-            )
-            if valid:
-                path = valid
-            else:
-                # 4. Fallback to standard WSGI PATH_INFO
-                path = environ.get("PATH_INFO", "/").split("?")[0].strip()
+            # 4. Fallback to standard WSGI PATH_INFO
+            path = environ.get("PATH_INFO", "/").split("?")[0].strip()
 
     # Clean trailing slashes
     path = path.rstrip("/") or "/"
@@ -221,10 +229,40 @@ def app(environ, start_response):
 
         # Route: POST /api/test-connection
         if path == "/api/test-connection" and method == "POST":
-            req_key = body_data.get("api_key", "").strip() or None
-            target_model = body_data.get("model_name")
-            res = GeminiService.test_connection(api_key=req_key, model_name=target_model)
-            return json_response(start_response, 200, res)
+            req_key = (
+                str(body_data.get("api_key") or "").strip()
+                or environ.get("HTTP_X_GEMINI_API_KEY", "").strip()
+                or None
+            )
+            target_model = str(body_data.get("model_name") or "").strip() or None
+            try:
+                res = GeminiService.test_connection(api_key=req_key, model_name=target_model)
+                is_ok = bool(res.get("success"))
+                if is_ok:
+                    status_code = 200
+                else:
+                    msg = (res.get("message") or "").lower()
+                    if "invalid api key" in msg or "401" in msg or "api_key_invalid" in msg:
+                        status_code = 401
+                    elif "quota" in msg or "429" in msg or "resource_exhausted" in msg:
+                        status_code = 429
+                    elif "empty" in msg:
+                        status_code = 400
+                    else:
+                        status_code = 400
+                return json_response(start_response, status_code, res)
+            except Exception as e:
+                return json_response(
+                    start_response,
+                    500,
+                    {
+                        "success": False,
+                        "message": f"Server error during connection test: {str(e)}",
+                        "error": str(e),
+                        "models": AppConfig.DEFAULT_FLASH_MODELS,
+                        "active_model": AppConfig.get_active_model(),
+                    },
+                )
 
         # Route: POST /api/set-model
         if path == "/api/set-model" and method == "POST":
@@ -245,15 +283,17 @@ def app(environ, start_response):
 
         # Route: POST /api/set-session-key
         if path == "/api/set-session-key" and method == "POST":
-            key = body_data.get("api_key", "").strip()
+            key = str(body_data.get("api_key") or "").strip()
             if not key:
-                AppConfig.clear_api_key()
+                if not IS_SERVERLESS:
+                    AppConfig.clear_api_key()
                 return json_response(
                     start_response,
                     200,
                     {"success": True, "message": "API Key cleared from session.", "has_api_key": False},
                 )
-            AppConfig.set_api_key(key)
+            if not IS_SERVERLESS:
+                AppConfig.set_api_key(key)
             masked = f"{key[:6]}...{key[-4:]}" if len(key) >= 10 else "Configured"
             return json_response(
                 start_response,
@@ -277,7 +317,11 @@ def app(environ, start_response):
             if not topic:
                 return json_response(start_response, 400, {"success": False, "error": "Topic is required."})
 
-            req_key = body_data.get("api_key", "").strip() or environ.get("HTTP_X_GEMINI_API_KEY", "").strip() or None
+            req_key = (
+                str(body_data.get("api_key") or "").strip()
+                or environ.get("HTTP_X_GEMINI_API_KEY", "").strip()
+                or None
+            )
 
             res = GeminiService.generate_presentation_content(
                 topic=topic,
@@ -381,7 +425,11 @@ def app(environ, start_response):
             slide_number = int(body_data.get("slide_number", 1))
             total_slides = int(body_data.get("total_slides", 6))
             topic = body_data.get("topic", "")
-            req_key = body_data.get("api_key", "").strip() or environ.get("HTTP_X_GEMINI_API_KEY", "").strip() or None
+            req_key = (
+                str(body_data.get("api_key") or "").strip()
+                or environ.get("HTTP_X_GEMINI_API_KEY", "").strip()
+                or None
+            )
 
             narration = GeminiService.generate_slide_narration(
                 slide=slide,
@@ -402,7 +450,11 @@ def app(environ, start_response):
             current_script = body_data.get("current_script", "")
             user_instruction = body_data.get("user_instruction", "").strip()
             slide_info = body_data.get("slide_info", {})
-            req_key = body_data.get("api_key", "").strip() or environ.get("HTTP_X_GEMINI_API_KEY", "").strip() or None
+            req_key = (
+                str(body_data.get("api_key") or "").strip()
+                or environ.get("HTTP_X_GEMINI_API_KEY", "").strip()
+                or None
+            )
 
             if not user_instruction:
                 return json_response(start_response, 400, {"success": False, "error": "Edit instruction is required."})

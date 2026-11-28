@@ -337,3 +337,120 @@ def test_vercel_api_generate_content_with_session_key():
         # Verify custom session key was passed to GeminiService
         mock_fn.assert_called_once()
         assert mock_fn.call_args.kwargs["api_key"] == "custom_session_key"
+
+
+def test_vercel_api_test_connection_invalid_key():
+    mock_err_res = {
+        "success": False,
+        "message": "Invalid API Key. Please verify your Gemini API key from Google AI Studio.",
+        "models": ["gemini-3.8-flash", "gemini-3.7-flash"],
+        "active_model": "gemini-3.8-flash",
+    }
+    with patch("core.gemini_client.GeminiService.test_connection", return_value=mock_err_res):
+        status, headers, data = run_wsgi_request("POST", "/api/test-connection", {"api_key": "bad_key"})
+        assert status == "401 Unauthorized"
+        assert data["success"] is False
+        assert "Invalid API Key" in data["message"]
+
+
+def test_vercel_api_test_connection_quota_exhausted():
+    mock_429 = {
+        "success": False,
+        "message": "Gemini API Quota Exhausted (429 RESOURCE_EXHAUSTED). Free tier limit reached.",
+        "models": ["gemini-3.8-flash"],
+        "active_model": "gemini-3.8-flash",
+    }
+    with patch("core.gemini_client.GeminiService.test_connection", return_value=mock_429):
+        status, headers, data = run_wsgi_request("POST", "/api/test-connection", {"api_key": "AIzaSyQuotaKey"})
+        assert status == "429 Too Many Requests"
+        assert data["success"] is False
+        assert "429" in data["message"]
+
+
+def test_vercel_api_test_connection_query_string_routing():
+    mock_res = {
+        "success": True,
+        "message": "Connection verified via query string routing.",
+        "models": ["gemini-3.8-flash"],
+        "active_model": "gemini-3.8-flash",
+    }
+    with patch("core.gemini_client.GeminiService.test_connection", return_value=mock_res):
+        status, headers, data = run_wsgi_request(
+            "POST",
+            "/api",
+            {"api_key": "valid_key"},
+            environ_extra={"QUERY_STRING": "path=test-connection"},
+        )
+        assert status == "200 OK"
+        assert data["success"] is True
+        assert data["message"] == "Connection verified via query string routing."
+
+
+def test_vercel_api_test_connection_with_header_key():
+    mock_res = {
+        "success": True,
+        "message": "Connection verified with header key.",
+        "models": ["gemini-3.8-flash"],
+        "active_model": "gemini-3.8-flash",
+    }
+    with patch("core.gemini_client.GeminiService.test_connection", return_value=mock_res) as mock_fn:
+        status, headers, data = run_wsgi_request(
+            "POST",
+            "/api/test-connection",
+            {},
+            environ_extra={"HTTP_X_GEMINI_API_KEY": "AIzaSyHeaderKey123"},
+        )
+        assert status == "200 OK"
+        assert data["success"] is True
+        mock_fn.assert_called_once()
+        assert mock_fn.call_args.kwargs["api_key"] == "AIzaSyHeaderKey123"
+
+
+def test_serverless_session_key_isolation():
+    """Verifies that setting a session key on serverless does not mutate global os.environ."""
+    import os
+    orig_env = os.environ.get("GEMINI_API_KEY", "")
+    with patch("api.index.IS_SERVERLESS", True):
+        status, headers, data = run_wsgi_request(
+            "POST",
+            "/api/set-session-key",
+            {"api_key": "AIzaSyUserSpecificKey999"},
+        )
+        assert status == "200 OK"
+        assert data["success"] is True
+        # Verify os.environ was NOT mutated
+        assert os.environ.get("GEMINI_API_KEY", "") == orig_env
+
+
+def test_generate_narration_with_session_key():
+    with patch("core.gemini_client.GeminiService.generate_slide_narration", return_value="Spoken narration text") as mock_fn:
+        status, headers, data = run_wsgi_request(
+            "POST",
+            "/api/generate-narration",
+            {
+                "slide": {"slide_number": 1, "title": "Intro"},
+                "slide_number": 1,
+                "api_key": "AIzaSyNarrationKey",
+            },
+        )
+        assert status == "200 OK"
+        assert data["success"] is True
+        assert data["narration"] == "Spoken narration text"
+        assert mock_fn.call_args.kwargs["api_key"] == "AIzaSyNarrationKey"
+
+
+def test_edit_script_with_session_key():
+    with patch("core.gemini_client.GeminiService.edit_script_conversational", return_value="Revised script text") as mock_fn:
+        status, headers, data = run_wsgi_request(
+            "POST",
+            "/api/edit-script",
+            {
+                "current_script": "Original",
+                "user_instruction": "Make it simpler",
+                "api_key": "AIzaSyEditKey",
+            },
+        )
+        assert status == "200 OK"
+        assert data["success"] is True
+        assert data["revised_script"] == "Revised script text"
+        assert mock_fn.call_args.kwargs["api_key"] == "AIzaSyEditKey"

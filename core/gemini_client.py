@@ -178,7 +178,7 @@ class GeminiService:
                 "reply": reply,
             }
 
-        except ClientError as e:
+        except (ClientError, APIError) as e:
             err_msg = str(e)
             if _is_429_error(e):
                 delay = _parse_retry_delay(err_msg)
@@ -186,10 +186,10 @@ class GeminiService:
                 friendly = QuotaCooldown.get_friendly_message()
             elif "404" in err_msg or "NOT_FOUND" in err_msg:
                 friendly = f"Model '{target_model}' is no longer available. Google recommends 'gemini-3.8-flash'."
-            elif "401" in err_msg or "403" in err_msg or "API_KEY_INVALID" in err_msg:
+            elif "401" in err_msg or "403" in err_msg or "API_KEY_INVALID" in err_msg or "PERMISSION_DENIED" in err_msg:
                 friendly = "Invalid API Key. Please verify your Gemini API key from Google AI Studio."
             else:
-                friendly = f"Gemini Client Error: {err_msg}"
+                friendly = f"Gemini API Error: {err_msg}"
             return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": AppConfig.get_active_model()}
 
         except ServerError as e:
@@ -200,13 +200,20 @@ class GeminiService:
                 friendly = f"Gemini Server Error (5xx): {err_msg}"
             return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": AppConfig.get_active_model()}
 
+        except ValueError as e:
+            friendly = f"Configuration error: {str(e)}"
+            return {"success": False, "message": friendly, "models": AppConfig.DEFAULT_FLASH_MODELS, "active_model": AppConfig.get_active_model()}
+
         except Exception as e:
+            err_str = str(e)
             if _is_429_error(e):
-                delay = _parse_retry_delay(str(e))
-                QuotaCooldown.trigger(delay, str(e))
+                delay = _parse_retry_delay(err_str)
+                QuotaCooldown.trigger(delay, err_str)
                 friendly = QuotaCooldown.get_friendly_message()
+            elif "401" in err_str or "403" in err_str or "API_KEY_INVALID" in err_str or "PERMISSION_DENIED" in err_str:
+                friendly = "Invalid API Key. Please verify your Gemini API key from Google AI Studio."
             else:
-                friendly = f"Connection failed: {str(e)}"
+                friendly = f"Connection failed: {err_str}"
             return {
                 "success": False,
                 "message": friendly,
@@ -216,14 +223,19 @@ class GeminiService:
 
     @classmethod
     def _verify_model_connectivity(cls, client: genai.Client, primary_model: str, available_models: List[str]) -> Tuple[str, str]:
-        """Tries primary model; if 404 or 503 occurs, tries other available candidates.
+        """Tries primary model; if 404 or 503 occurs, tries at most one alternative candidate.
         If 429 occurs, immediately triggers cooldown and stops candidate iteration."""
         candidates = [primary_model] + [m for m in available_models if m != primary_model]
         last_error = None
+        attempt_count = 0
 
         for cand in candidates:
             if cand in DEPRECATED_MODELS:
                 continue
+            attempt_count += 1
+            if attempt_count > 2:
+                # Stop after 2 model attempts to prevent Vercel serverless execution timeouts
+                break
             try:
                 response = client.models.generate_content(
                     model=cand,

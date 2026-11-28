@@ -500,6 +500,73 @@
     let currentNarrations = {};
     let sessionApiKey = "";
 
+    /**
+     * Safely parses API responses, handling JSON, plain-text, and HTML error bodies.
+     * Prevents SyntaxError: Unexpected token '<' or 'A' when Vercel or proxies return HTML.
+     */
+    async function parseApiResponse(res) {
+      const contentType = res.headers.get('content-type') || '';
+      let data = null;
+      let rawText = '';
+
+      if (contentType.includes('application/json')) {
+        try {
+          data = await res.json();
+        } catch (_) {
+          data = null;
+        }
+      } else {
+        try {
+          rawText = await res.text();
+          try {
+            data = JSON.parse(rawText);
+          } catch (_) {
+            data = null;
+          }
+        } catch (_) {
+          rawText = '';
+        }
+      }
+
+      if (data !== null && typeof data === 'object') {
+        const isSuccess = data.success !== undefined ? Boolean(data.success) : res.ok;
+        const errMsg = data.error || data.message || (!res.ok ? `HTTP ${res.status}: ${res.statusText || 'Request failed'}` : '');
+        return {
+          ok: isSuccess && res.ok,
+          status: res.status,
+          statusText: res.statusText,
+          data: data,
+          isJson: true,
+          error: errMsg
+        };
+      }
+
+      // Non-JSON response (e.g. HTML error page from Vercel / Gateway, 500/502/504)
+      let cleanMessage = (rawText || '').trim();
+      if (cleanMessage.includes('<html') || cleanMessage.includes('<!DOCTYPE')) {
+        try {
+          const doc = new DOMParser().parseFromString(cleanMessage, 'text/html');
+          const title = doc.querySelector('title')?.innerText || '';
+          const h1 = doc.querySelector('h1')?.innerText || '';
+          const p = doc.querySelector('p')?.innerText || '';
+          cleanMessage = [title, h1, p].filter(Boolean).join(' - ') || cleanMessage.slice(0, 200);
+        } catch (_) {
+          cleanMessage = cleanMessage.slice(0, 200);
+        }
+      } else {
+        cleanMessage = cleanMessage.slice(0, 300);
+      }
+
+      return {
+        ok: false,
+        status: res.status,
+        statusText: res.statusText,
+        data: null,
+        isJson: false,
+        error: `Server HTTP ${res.status} (${res.statusText || 'Error'}): ${cleanMessage || 'Non-JSON server response'}`
+      };
+    }
+
     function toggleKeyVisibility() {
       const input = document.getElementById('settings-api-key');
       const btn = document.getElementById('btn-toggle-key');
@@ -517,7 +584,12 @@
     async function loadSettings() {
       try {
         const res = await fetch('/api/settings');
-        const data = await res.json();
+        const parsed = await parseApiResponse(res);
+        if (!parsed.ok || !parsed.data) {
+          console.warn("Could not load settings:", parsed.error);
+          return;
+        }
+        const data = parsed.data;
 
         // Populate active model
         if (data.active_model) {
@@ -576,48 +648,57 @@
       const detailsBox = document.getElementById('conn-details-box');
       const statusText = document.getElementById('conn-status-text');
 
+      if (!testKey) {
+        statusText.innerHTML = '<span style="color: #f43f5e;">🔴 Not Connected</span>';
+        detailsBox.innerHTML = '<div class="alert alert-error">❌ API Key is empty. Please enter your Gemini API key from Google AI Studio.</div>';
+        return;
+      }
+
       detailsBox.innerHTML = '<div class="alert alert-info">⏳ Testing connection with Gemini API and discovering available models...</div>';
 
       try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (testKey) {
+          headers['X-Gemini-API-Key'] = testKey;
+        }
         const res = await fetch('/api/test-connection', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: headers,
           body: JSON.stringify({ api_key: testKey, model_name: targetModel })
         });
-        const data = await res.json();
+        const parsed = await parseApiResponse(res);
         const now = new Date().toLocaleTimeString();
         document.getElementById('conn-last-checked').innerText = 'Last checked: ' + now;
 
-        if (data.success) {
-          if (inputVal) {
-            sessionApiKey = inputVal;
-          }
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          sessionApiKey = testKey;
           statusText.innerHTML = '<span style="color: #34d399;">🟢 Connected</span>';
-          detailsBox.innerHTML = `<div class="alert alert-success">✅ Connection successful! ${data.message || ''}</div>`;
+          detailsBox.innerHTML = `<div class="alert alert-success">✅ Connection successful! ${parsed.data.message || ''}</div>`;
 
           // Dynamically populate discovered models
-          if (data.models && data.models.length) {
+          if (parsed.data.models && parsed.data.models.length) {
             const select = document.getElementById('settings-model-select');
             select.innerHTML = '';
-            data.models.forEach(m => {
+            parsed.data.models.forEach(m => {
               const opt = document.createElement('option');
               opt.value = m;
               opt.innerText = m + (m === 'gemini-3.8-flash' ? ' (Recommended)' : '');
-              if (m === data.active_model) opt.selected = true;
+              if (m === parsed.data.active_model) opt.selected = true;
               select.appendChild(opt);
             });
           }
-          if (data.active_model) {
-            document.getElementById('settings-current-model').innerText = data.active_model;
-            document.getElementById('hdr-model').innerText = data.active_model;
+          if (parsed.data.active_model) {
+            document.getElementById('settings-current-model').innerText = parsed.data.active_model;
+            document.getElementById('hdr-model').innerText = parsed.data.active_model;
           }
         } else {
           statusText.innerHTML = '<span style="color: #f43f5e;">🔴 Connection Failed</span>';
-          detailsBox.innerHTML = `<div class="alert alert-error">❌ ${data.message || data.error || 'Connection test failed.'}</div>`;
+          const errMsg = (parsed.data && (parsed.data.message || parsed.data.error)) || parsed.error || `HTTP ${parsed.status}: Connection test failed.`;
+          detailsBox.innerHTML = `<div class="alert alert-error">❌ [HTTP ${parsed.status}] ${errMsg}</div>`;
         }
       } catch (err) {
         statusText.innerHTML = '<span style="color: #f43f5e;">🔴 Network Error</span>';
-        detailsBox.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        detailsBox.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}. Please check your connection.</div>`;
       }
     }
 
@@ -631,17 +712,19 @@
       try {
         const res = await fetch('/api/set-session-key', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', 'X-Gemini-API-Key': inputVal },
           body: JSON.stringify({ api_key: inputVal })
         });
-        const data = await res.json();
-        if (data.success) {
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
           document.getElementById('conn-status-text').innerHTML = '<span style="color: #34d399;">🟢 Session Key Active</span>';
           document.getElementById('conn-details-box').innerHTML = '<div class="alert alert-success">✅ API key applied to current browser session memory. Test connection to verify.</div>';
-          document.getElementById('settings-api-key').placeholder = data.masked_key || 'Active in session';
+          document.getElementById('settings-api-key').placeholder = parsed.data.masked_key || 'Active in session';
+        } else {
+          document.getElementById('conn-details-box').innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Failed to apply session key.'}</div>`;
         }
       } catch (err) {
-        document.getElementById('conn-details-box').innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        document.getElementById('conn-details-box').innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
     }
 
@@ -669,16 +752,16 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ model_name: selected })
         });
-        const data = await res.json();
-        if (data.success) {
-          document.getElementById('settings-current-model').innerText = data.active_model;
-          document.getElementById('hdr-model').innerText = data.active_model;
-          alert(`Active model updated to '${data.active_model}'.`);
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          document.getElementById('settings-current-model').innerText = parsed.data.active_model;
+          document.getElementById('hdr-model').innerText = parsed.data.active_model;
+          alert(`Active model updated to '${parsed.data.active_model}'.`);
         } else {
-          alert(`Error setting model: ${data.error}`);
+          alert(`Error setting model: ${parsed.error}`);
         }
       } catch (err) {
-        alert(`Error: ${err.message}`);
+        alert(`Network Error: ${err.message}`);
       }
     }
 
@@ -698,8 +781,8 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
-        if (data.success) {
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
           // Sync with Tab 1 inputs
           document.getElementById('language-select').value = payload.language;
           document.getElementById('style-select').value = payload.teaching_style;
@@ -708,10 +791,10 @@
 
           statusBox.innerHTML = '<div class="alert alert-success">✅ Default preferences saved! Tab 1 has been updated.</div>';
         } else {
-          statusBox.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+          statusBox.innerHTML = `<div class="alert alert-error">❌ ${parsed.error}</div>`;
         }
       } catch (err) {
-        statusBox.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        statusBox.innerHTML = `<div class="alert alert-error">❌ Network Error: ${err.message}</div>`;
       }
     }
 
@@ -729,11 +812,15 @@
     async function loadHealth() {
       try {
         const res = await fetch('/api/health');
-        const data = await res.json();
-        document.getElementById('hdr-model').innerText = data.active_model || 'gemini-3.8-flash';
-        document.getElementById('health-report').innerText = JSON.stringify(data, null, 2);
+        const parsed = await parseApiResponse(res);
+        if (parsed.data) {
+          document.getElementById('hdr-model').innerText = parsed.data.active_model || 'gemini-3.8-flash';
+          document.getElementById('health-report').innerText = JSON.stringify(parsed.data, null, 2);
+        } else {
+          document.getElementById('health-report').innerText = parsed.error || `HTTP ${parsed.status}: Failed to load health report.`;
+        }
       } catch (e) {
-        document.getElementById('health-report').innerText = "Offline or local test mode: " + e.message;
+        document.getElementById('health-report').innerText = "Offline or network failure: " + e.message;
       }
     }
 
@@ -758,22 +845,25 @@
           key_points: document.getElementById('keypoints-input').value,
           api_key: sessionApiKey
         };
+        const headers = { 'Content-Type': 'application/json' };
+        if (sessionApiKey) headers['X-Gemini-API-Key'] = sessionApiKey;
+
         const res = await fetch('/api/generate-content', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: headers,
           body: JSON.stringify(payload)
         });
-        const result = await res.json();
-        if (!result.success) {
-          statusDiv.innerHTML = `<div class="alert alert-error">❌ ${result.error}</div>`;
+        const parsed = await parseApiResponse(res);
+        if (!parsed.ok || !parsed.data || !parsed.data.success) {
+          statusDiv.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Content generation failed.'}</div>`;
           return;
         }
 
-        currentSlides = result.data.slides || [];
+        currentSlides = parsed.data.data.slides || [];
         renderSlides(currentSlides);
         statusDiv.innerHTML = `<div class="alert alert-success">✅ Generated ${currentSlides.length} educational slides! Open Tab 2 to view.</div>`;
       } catch (err) {
-        statusDiv.innerHTML = `<div class="alert alert-error">❌ Network error: ${err.message}</div>`;
+        statusDiv.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
     }
 
@@ -835,21 +925,24 @@
           language: document.getElementById('language-select').value,
           api_key: sessionApiKey
         };
+        const headers = { 'Content-Type': 'application/json' };
+        if (sessionApiKey) headers['X-Gemini-API-Key'] = sessionApiKey;
+
         const res = await fetch('/api/generate-narration', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: headers,
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
-        if (data.success) {
-          currentNarrations[slideIdx] = data.narration;
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          currentNarrations[slideIdx] = parsed.data.narration;
           displaySelectedNarration();
           status.innerHTML = '<div class="alert alert-success">✅ Narration ready!</div>';
         } else {
-          status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+          status.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Narration generation failed.'}</div>`;
         }
       } catch (err) {
-        status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        status.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
     }
 
@@ -885,22 +978,25 @@
           language: document.getElementById('language-select').value,
           api_key: sessionApiKey
         };
+        const headers = { 'Content-Type': 'application/json' };
+        if (sessionApiKey) headers['X-Gemini-API-Key'] = sessionApiKey;
+
         const res = await fetch('/api/edit-script', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: headers,
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
-        if (data.success) {
-          document.getElementById('editor-revised-script').value = data.revised_script;
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          document.getElementById('editor-revised-script').value = parsed.data.revised_script;
           const slideIdx = parseInt(document.getElementById('narration-slide-select').value || '0');
-          currentNarrations[slideIdx] = data.revised_script;
+          currentNarrations[slideIdx] = parsed.data.revised_script;
           status.innerHTML = '<div class="alert alert-success">✅ Script revised successfully!</div>';
         } else {
-          status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+          status.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Script editing failed.'}</div>`;
         }
       } catch (err) {
-        status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        status.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
     }
 
@@ -923,8 +1019,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
-        if (data.success) {
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          const data = parsed.data;
           const link = document.createElement('a');
           const pptxUrl = data.download_url || ('data:application/vnd.openxmlformats-officedocument.presentationml.presentation;base64,' + data.pptx_base64);
           link.href = pptxUrl;
@@ -933,10 +1030,10 @@
           const storageTag = data.storage === 'cloud' ? ' (via Cloud CDN)' : '';
           status.innerHTML = `<div class="alert alert-success">✅ Downloaded PowerPoint file (.pptx)${storageTag}!</div>`;
         } else {
-          status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+          status.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Failed to generate PowerPoint file.'}</div>`;
         }
       } catch (err) {
-        status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        status.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
     }
 
@@ -959,8 +1056,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
-        if (data.success) {
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          const data = parsed.data;
           const gallery = document.getElementById('image-gallery-container');
           gallery.innerHTML = '';
           data.images.forEach((imgData, i) => {
@@ -972,10 +1070,10 @@
           });
           status.innerHTML = `<div class="alert alert-success">✅ Rendered ${data.images.length} high-definition preview slides!</div>`;
         } else {
-          status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+          status.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Failed to render preview images.'}</div>`;
         }
       } catch (err) {
-        status.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        status.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
     }
 
@@ -1000,8 +1098,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-        const data = await res.json();
-        if (data.success) {
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          const data = parsed.data;
           const audioSrc = data.audio_url || data.audio_base64;
           const storageTag = data.storage === 'cloud' ? ' (Cloud CDN)' : '';
           container.innerHTML = `
@@ -1014,10 +1113,11 @@
             </div>
           `;
         } else {
-          container.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+          statusDiv = container;
+          container.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Speech synthesis failed.'}</div>`;
         }
       } catch (err) {
-        container.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        container.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
     }
 
@@ -1047,8 +1147,9 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ timed_slides: timed })
         });
-        const data = await res.json();
-        if (data.success) {
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          const data = parsed.data;
           const srtBlob = 'data:text/plain;charset=utf-8,' + encodeURIComponent(data.srt);
           const vttBlob = 'data:text/vtt;charset=utf-8,' + encodeURIComponent(data.vtt);
           container.innerHTML = `
@@ -1058,9 +1159,11 @@
               <a href="${vttBlob}" download="subtitles.vtt" class="btn-secondary" style="text-decoration: none;">📥 Download WebVTT (.VTT)</a>
             </div>
           `;
+        } else {
+          container.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Subtitles generation failed.'}</div>`;
         }
       } catch (err) {
-        container.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+        container.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
       }
     }
 
@@ -1095,9 +1198,9 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ audio_base64: reader.result })
           });
-          const data = await res.json();
-          if (data.success) {
-            const v = data.validation;
+          const parsed = await parseApiResponse(res);
+          if (parsed.ok && parsed.data && parsed.data.success) {
+            const v = parsed.data.validation;
             container.innerHTML = `
               <div class="card" style="background: #0f172a; margin-top: 10px;">
                 <h4 style="color: var(--secondary); margin-bottom: 8px;">Audio Quality Report: ${v.is_valid ? '🟢 VALID' : '🔴 INVALID'}</h4>
@@ -1107,10 +1210,10 @@
               </div>
             `;
           } else {
-            container.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+            container.innerHTML = `<div class="alert alert-error">❌ ${parsed.error || 'Audio validation failed.'}</div>`;
           }
         } catch (err) {
-          container.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+          container.innerHTML = `<div class="alert alert-error">❌ Network Request Failed: ${err.message}</div>`;
         }
       };
       reader.readAsDataURL(file);
@@ -1131,26 +1234,32 @@
         },
         slides: currentSlides
       };
-      const res = await fetch('/api/save-project', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      const data = await res.json();
-      if (data.success) {
-        alert("Project saved successfully to session database!");
-        loadProjectsList();
+      try {
+        const res = await fetch('/api/save-project', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success) {
+          alert("Project saved successfully to session database!");
+          loadProjectsList();
+        } else {
+          alert(`Error saving project: ${parsed.error || 'Failed to save project.'}`);
+        }
+      } catch (err) {
+        alert(`Network Error: ${err.message}`);
       }
     }
 
     async function loadProjectsList() {
       try {
         const res = await fetch('/api/list-projects');
-        const data = await res.json();
+        const parsed = await parseApiResponse(res);
         const container = document.getElementById('projects-table-container');
-        if (data.success && data.projects.length) {
+        if (parsed.ok && parsed.data && parsed.data.success && parsed.data.projects && parsed.data.projects.length) {
           let html = '<table><thead><tr><th>ID</th><th>Project Name</th><th>Topic</th><th>Stage</th><th>Action</th></tr></thead><tbody>';
-          data.projects.forEach(p => {
+          parsed.data.projects.forEach(p => {
             html += `<tr><td>${p.id}</td><td><strong>${p.name}</strong></td><td>${p.topic.slice(0, 25)}</td><td>${p.current_stage}</td><td><button class="btn-secondary" onclick="handleDeleteProject('${p.id}')">🗑️ Delete</button></td></tr>`;
           });
           html += '</tbody></table>';
@@ -1176,14 +1285,16 @@
     async function loadVoiceMatrix() {
       try {
         const res = await fetch('/api/voice-models');
-        const data = await res.json();
-        if (data.success && data.report.models) {
+        const parsed = await parseApiResponse(res);
+        if (parsed.ok && parsed.data && parsed.data.success && parsed.data.report && parsed.data.report.models) {
           let html = '<table><thead><tr><th>Model</th><th>Architecture</th><th>Similarity</th><th>Tamil Support</th><th>Hardware</th></tr></thead><tbody>';
-          data.report.models.forEach(m => {
+          parsed.data.report.models.forEach(m => {
             html += `<tr><td><strong>${m.name}</strong></td><td>${m.architecture}</td><td><span style="color: #34d399;">${m.speaker_similarity}</span></td><td>${m.tamil_pronunciation}</td><td>${m.hardware_requirements}</td></tr>`;
           });
           html += '</tbody></table>';
           document.getElementById('voice-models-table-container').innerHTML = html;
+        } else {
+          document.getElementById('voice-models-table-container').innerText = "Matrix available locally and via API.";
         }
       } catch (e) {
         document.getElementById('voice-models-table-container').innerText = "Matrix available locally and via API.";
