@@ -389,18 +389,331 @@
     </div>
   </div>
 
-  <!-- TAB 9: DIAGNOSTICS & SETTINGS -->
+  <!-- TAB 9: SETTINGS & GEMINI API CONFIGURATION -->
   <div id="tab-diagnostics" class="tab-content">
-    <div class="card">
-      <h2 style="font-size: 18px; margin-bottom: 12px;">⚙️ Vercel System Diagnostics & Gemini Status</h2>
-      <button class="btn-secondary" onclick="loadHealth()">🧪 Refresh System Health & Models</button>
-      <div id="health-report" style="margin-top: 16px; font-family: monospace; font-size: 13px; background: #0f172a; padding: 14px; border-radius: 8px;"></div>
+    <div class="grid-2">
+      <!-- CARD 1: GEMINI API CONFIGURATION -->
+      <div class="card">
+        <h2 style="font-size: 18px; margin-bottom: 14px;">🔑 Gemini API Configuration</h2>
+        
+        <div class="form-group">
+          <label>Gemini API Key</label>
+          <div style="display: flex; gap: 8px;">
+            <input type="password" id="settings-api-key" placeholder="Enter Gemini API key (e.g. AIzaSy...)" style="flex: 1;" />
+            <button type="button" class="btn-secondary" id="btn-toggle-key" onclick="toggleKeyVisibility()" title="Show/Hide Key">👁️</button>
+          </div>
+          <div style="font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.4;">
+            🔒 <strong>Session Security:</strong> Key is held securely in browser session memory for API requests. It is never saved to localStorage, never logged, and never committed to Git. To configure permanently across all sessions, add <code>GEMINI_API_KEY</code> in Vercel Project Settings &gt; Environment Variables.
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
+          <button class="btn-primary" onclick="handleTestConnection()">🧪 Test Gemini Connection</button>
+          <button class="btn-secondary" onclick="handleApplySessionKey()">💾 Apply to Session</button>
+          <button class="btn-secondary" style="border-color: #f43f5e; color: #fecdd3;" onclick="handleClearKey()">🗑️ Clear Stored Key</button>
+        </div>
+
+        <!-- CONNECTION STATUS BANNER -->
+        <div id="connection-status-banner" style="margin-bottom: 16px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; background: #0f172a; padding: 10px 14px; border-radius: 8px; border: 1px solid #334155;">
+            <div>
+              <span style="font-size: 12px; color: var(--muted);">Connection Status:</span>
+              <strong id="conn-status-text" style="color: #f43f5e; margin-left: 6px;">🔴 Not Connected</strong>
+            </div>
+            <div style="font-size: 11px; color: var(--muted);" id="conn-last-checked">Last checked: Never</div>
+          </div>
+          <div id="conn-details-box" style="margin-top: 8px; font-size: 13px;"></div>
+        </div>
+
+        <!-- ACTIVE GEMINI MODEL SELECTOR -->
+        <div class="form-group">
+          <label>Active Gemini Model (Dynamically Discovered)</label>
+          <div style="display: flex; gap: 8px;">
+            <select id="settings-model-select" style="flex: 1;">
+              <option value="gemini-3.8-flash">gemini-3.8-flash (Recommended)</option>
+              <option value="gemini-3.7-flash">gemini-3.7-flash</option>
+              <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+            </select>
+            <button class="btn-secondary" onclick="handleSetActiveModel()">Set Active Model</button>
+          </div>
+          <div style="font-size: 12px; color: var(--muted); margin-top: 6px;">
+            Currently Selected Model: <strong id="settings-current-model" style="color: var(--secondary);">gemini-3.8-flash</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- CARD 2: DEFAULT GENERATION PREFERENCES & DIAGNOSTICS -->
+      <div class="card">
+        <h2 style="font-size: 18px; margin-bottom: 14px;">⚙️ Default Generation Preferences</h2>
+        
+        <div class="form-group">
+          <label>Default Language</label>
+          <select id="pref-language">
+            <option>English</option>
+            <option>Tamil</option>
+            <option>Tanglish (Tamil + English)</option>
+            <option>Hindi</option>
+            <option>Spanish</option>
+            <option>French</option>
+            <option>German</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>Default Presentation Style</label>
+          <select id="pref-style">
+            <option>Friendly Teacher</option>
+            <option>Classroom Lecturer</option>
+            <option>Professional Presenter</option>
+            <option>Simple Explanation</option>
+            <option>Detailed Explanation</option>
+          </select>
+        </div>
+
+        <div class="grid-2">
+          <div class="form-group">
+            <label>Default Duration (Minutes)</label>
+            <input type="number" id="pref-duration" min="1" max="10" value="3" />
+          </div>
+          <div class="form-group">
+            <label>Default Slide Count</label>
+            <input type="number" id="pref-slides" min="3" max="12" value="6" />
+          </div>
+        </div>
+
+        <button class="btn-primary" onclick="handleSavePreferences()" style="margin-bottom: 16px;">💾 Save Default Preferences</button>
+        <div id="pref-status-box"></div>
+
+        <hr style="border-color: #1f2937; margin: 16px 0;" />
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <h3 style="font-size: 14px; color: var(--muted);">📊 Vercel Diagnostics & Gemini Status</h3>
+          <button class="btn-secondary" onclick="loadHealth()">🔄 Refresh</button>
+        </div>
+        <div id="health-report" style="font-family: monospace; font-size: 12px; background: #0f172a; padding: 12px; border-radius: 8px; max-height: 140px; overflow-y: auto;"></div>
+      </div>
     </div>
   </div>
 
   <script>
     let currentSlides = [];
     let currentNarrations = {};
+    let sessionApiKey = "";
+
+    function toggleKeyVisibility() {
+      const input = document.getElementById('settings-api-key');
+      const btn = document.getElementById('btn-toggle-key');
+      if (input.type === 'password') {
+        input.type = 'text';
+        btn.innerText = '🔒';
+        btn.title = 'Hide Key';
+      } else {
+        input.type = 'password';
+        btn.innerText = '👁️';
+        btn.title = 'Show Key';
+      }
+    }
+
+    async function loadSettings() {
+      try {
+        const res = await fetch('/api/settings');
+        const data = await res.json();
+
+        // Populate active model
+        if (data.active_model) {
+          document.getElementById('hdr-model').innerText = data.active_model;
+          document.getElementById('settings-current-model').innerText = data.active_model;
+        }
+
+        // Populate model dropdown
+        if (data.supported_models && data.supported_models.length) {
+          const select = document.getElementById('settings-model-select');
+          select.innerHTML = '';
+          data.supported_models.forEach(m => {
+            const opt = document.createElement('option');
+            opt.value = m;
+            opt.innerText = m + (m === 'gemini-3.8-flash' ? ' (Recommended)' : '');
+            if (m === data.active_model) opt.selected = true;
+            select.appendChild(opt);
+          });
+        }
+
+        // Connection status and masked key
+        if (data.has_api_key) {
+          document.getElementById('conn-status-text').innerHTML = '<span style="color: #34d399;">🟢 Connected (' + (data.key_source === 'environment' ? 'Vercel Env' : 'Session Memory') + ')</span>';
+          if (data.masked_key) {
+            document.getElementById('settings-api-key').placeholder = data.masked_key;
+          }
+          document.getElementById('conn-last-checked').innerText = 'Detected on load';
+          document.getElementById('conn-details-box').innerHTML = '<div class="alert alert-success" style="padding: 8px 12px; margin-bottom: 0;">✅ Gemini API key is active (' + data.key_source + '). Ready for presentation generation.</div>';
+        } else {
+          document.getElementById('conn-status-text').innerHTML = '<span style="color: #f43f5e;">🔴 Not Connected</span>';
+          document.getElementById('conn-details-box').innerHTML = '<div class="alert alert-info" style="padding: 8px 12px; margin-bottom: 0;">💡 Enter your Gemini API key above and click "Test Connection" to activate your session.</div>';
+        }
+
+        // Populate default preferences
+        if (data.defaults) {
+          if (data.defaults.language) document.getElementById('pref-language').value = data.defaults.language;
+          if (data.defaults.teaching_style) document.getElementById('pref-style').value = data.defaults.teaching_style;
+          if (data.defaults.duration_minutes) document.getElementById('pref-duration').value = data.defaults.duration_minutes;
+          if (data.defaults.slide_count) document.getElementById('pref-slides').value = data.defaults.slide_count;
+
+          // Also set defaults in Tab 1
+          if (data.defaults.language) document.getElementById('language-select').value = data.defaults.language;
+          if (data.defaults.teaching_style) document.getElementById('style-select').value = data.defaults.teaching_style;
+          if (data.defaults.duration_minutes) document.getElementById('duration-min').value = data.defaults.duration_minutes;
+          if (data.defaults.slide_count) document.getElementById('slides-cnt').value = data.defaults.slide_count;
+        }
+      } catch (err) {
+        console.error("Error loading settings:", err);
+      }
+    }
+
+    async function handleTestConnection() {
+      const inputVal = document.getElementById('settings-api-key').value.trim();
+      const testKey = inputVal || sessionApiKey;
+      const targetModel = document.getElementById('settings-model-select').value;
+      const detailsBox = document.getElementById('conn-details-box');
+      const statusText = document.getElementById('conn-status-text');
+
+      detailsBox.innerHTML = '<div class="alert alert-info">⏳ Testing connection with Gemini API and discovering available models...</div>';
+
+      try {
+        const res = await fetch('/api/test-connection', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ api_key: testKey, model_name: targetModel })
+        });
+        const data = await res.json();
+        const now = new Date().toLocaleTimeString();
+        document.getElementById('conn-last-checked').innerText = 'Last checked: ' + now;
+
+        if (data.success) {
+          if (inputVal) {
+            sessionApiKey = inputVal;
+          }
+          statusText.innerHTML = '<span style="color: #34d399;">🟢 Connected</span>';
+          detailsBox.innerHTML = `<div class="alert alert-success">✅ Connection successful! ${data.message || ''}</div>`;
+
+          // Dynamically populate discovered models
+          if (data.models && data.models.length) {
+            const select = document.getElementById('settings-model-select');
+            select.innerHTML = '';
+            data.models.forEach(m => {
+              const opt = document.createElement('option');
+              opt.value = m;
+              opt.innerText = m + (m === 'gemini-3.8-flash' ? ' (Recommended)' : '');
+              if (m === data.active_model) opt.selected = true;
+              select.appendChild(opt);
+            });
+          }
+          if (data.active_model) {
+            document.getElementById('settings-current-model').innerText = data.active_model;
+            document.getElementById('hdr-model').innerText = data.active_model;
+          }
+        } else {
+          statusText.innerHTML = '<span style="color: #f43f5e;">🔴 Connection Failed</span>';
+          detailsBox.innerHTML = `<div class="alert alert-error">❌ ${data.message || data.error || 'Connection test failed.'}</div>`;
+        }
+      } catch (err) {
+        statusText.innerHTML = '<span style="color: #f43f5e;">🔴 Network Error</span>';
+        detailsBox.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
+
+    async function handleApplySessionKey() {
+      const inputVal = document.getElementById('settings-api-key').value.trim();
+      if (!inputVal) {
+        alert("Please enter a Gemini API key first.");
+        return;
+      }
+      sessionApiKey = inputVal;
+      try {
+        const res = await fetch('/api/set-session-key', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ api_key: inputVal })
+        });
+        const data = await res.json();
+        if (data.success) {
+          document.getElementById('conn-status-text').innerHTML = '<span style="color: #34d399;">🟢 Session Key Active</span>';
+          document.getElementById('conn-details-box').innerHTML = '<div class="alert alert-success">✅ API key applied to current browser session memory. Test connection to verify.</div>';
+          document.getElementById('settings-api-key').placeholder = data.masked_key || 'Active in session';
+        }
+      } catch (err) {
+        document.getElementById('conn-details-box').innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
+
+    async function handleClearKey() {
+      sessionApiKey = "";
+      document.getElementById('settings-api-key').value = "";
+      document.getElementById('settings-api-key').placeholder = "Enter Gemini API key (e.g. AIzaSy...)";
+      try {
+        await fetch('/api/set-session-key', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ api_key: "" })
+        });
+      } catch (e) {}
+      document.getElementById('conn-status-text').innerHTML = '<span style="color: #f43f5e;">🔴 Not Connected</span>';
+      document.getElementById('conn-details-box').innerHTML = '<div class="alert alert-info">API key cleared from session memory.</div>';
+    }
+
+    async function handleSetActiveModel() {
+      const selected = document.getElementById('settings-model-select').value;
+      if (!selected) return;
+      try {
+        const res = await fetch('/api/set-model', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model_name: selected })
+        });
+        const data = await res.json();
+        if (data.success) {
+          document.getElementById('settings-current-model').innerText = data.active_model;
+          document.getElementById('hdr-model').innerText = data.active_model;
+          alert(`Active model updated to '${data.active_model}'.`);
+        } else {
+          alert(`Error setting model: ${data.error}`);
+        }
+      } catch (err) {
+        alert(`Error: ${err.message}`);
+      }
+    }
+
+    async function handleSavePreferences() {
+      const payload = {
+        language: document.getElementById('pref-language').value,
+        teaching_style: document.getElementById('pref-style').value,
+        duration_minutes: document.getElementById('pref-duration').value,
+        slide_count: document.getElementById('pref-slides').value
+      };
+      const statusBox = document.getElementById('pref-status-box');
+      statusBox.innerHTML = '<div class="alert alert-info">⏳ Saving preferences...</div>';
+
+      try {
+        const res = await fetch('/api/save-defaults', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (data.success) {
+          // Sync with Tab 1 inputs
+          document.getElementById('language-select').value = payload.language;
+          document.getElementById('style-select').value = payload.teaching_style;
+          document.getElementById('duration-min').value = payload.duration_minutes;
+          document.getElementById('slides-cnt').value = payload.slide_count;
+
+          statusBox.innerHTML = '<div class="alert alert-success">✅ Default preferences saved! Tab 1 has been updated.</div>';
+        } else {
+          statusBox.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
+        }
+      } catch (err) {
+        statusBox.innerHTML = `<div class="alert alert-error">❌ ${err.message}</div>`;
+      }
+    }
 
     function switchTab(evt, tabId) {
       document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active'));
@@ -442,7 +755,8 @@
           teaching_style: document.getElementById('style-select').value,
           num_slides: document.getElementById('slides-cnt').value,
           target_duration_minutes: document.getElementById('duration-min').value,
-          key_points: document.getElementById('keypoints-input').value
+          key_points: document.getElementById('keypoints-input').value,
+          api_key: sessionApiKey
         };
         const res = await fetch('/api/generate-content', {
           method: 'POST',
@@ -518,7 +832,8 @@
           total_slides: currentSlides.length,
           topic: document.getElementById('topic-input').value,
           style: document.getElementById('style-select').value,
-          language: document.getElementById('language-select').value
+          language: document.getElementById('language-select').value,
+          api_key: sessionApiKey
         };
         const res = await fetch('/api/generate-narration', {
           method: 'POST',
@@ -567,7 +882,8 @@
           current_script: orig,
           user_instruction: instruction,
           style: document.getElementById('style-select').value,
-          language: document.getElementById('language-select').value
+          language: document.getElementById('language-select').value,
+          api_key: sessionApiKey
         };
         const res = await fetch('/api/edit-script', {
           method: 'POST',
@@ -874,8 +1190,9 @@
       }
     }
 
-    // Auto load diagnostics, projects, and matrix
+    // Auto load diagnostics, settings, projects, and matrix
     loadHealth();
+    loadSettings();
     loadVoiceMatrix();
     loadProjectsList();
   </script>

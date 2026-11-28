@@ -251,3 +251,89 @@ def test_vercel_static_index_html_present():
     assert "<!DOCTYPE html>" in content
     assert "MyVoice Studio" in content
     assert "tab-create" in content
+
+
+def test_vercel_api_settings_full():
+    status, headers, data = run_wsgi_request("GET", "/api/settings")
+    assert status == "200 OK"
+    assert "has_api_key" in data
+    assert "key_source" in data
+    assert "defaults" in data
+    assert "supported_models" in data
+    assert "active_model" in data
+
+
+def test_vercel_api_test_connection_endpoint():
+    mock_res = {
+        "success": True,
+        "message": "Connection verified with gemini-3.8-flash.",
+        "models": ["gemini-3.8-flash", "gemini-3.7-flash"],
+        "active_model": "gemini-3.8-flash",
+    }
+    with patch("core.gemini_client.GeminiService.test_connection", return_value=mock_res):
+        status, headers, data = run_wsgi_request("POST", "/api/test-connection", {"api_key": "dummy_test_key"})
+        assert status == "200 OK"
+        assert data["success"] is True
+        assert "gemini-3.8-flash" in data["models"]
+
+
+def test_vercel_api_set_model_endpoint():
+    status, headers, data = run_wsgi_request("POST", "/api/set-model", {"model_name": "gemini-3.7-flash"})
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert data["active_model"] == "gemini-3.7-flash"
+
+    # Reset back to gemini-3.8-flash
+    run_wsgi_request("POST", "/api/set-model", {"model_name": "gemini-3.8-flash"})
+
+
+def test_vercel_api_save_defaults_endpoint():
+    payload = {
+        "language": "Tamil",
+        "teaching_style": "Classroom Lecturer",
+        "duration_minutes": 5,
+        "slide_count": 8,
+    }
+    status, headers, data = run_wsgi_request("POST", "/api/save-defaults", payload)
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert data["defaults"]["language"] == "Tamil"
+    assert data["defaults"]["duration_minutes"] == 5
+
+    # Reset back to English defaults
+    run_wsgi_request("POST", "/api/save-defaults", {
+        "language": "English",
+        "teaching_style": "Friendly Teacher",
+        "duration_minutes": 3,
+        "slide_count": 6,
+    })
+
+
+def test_vercel_api_set_session_key_endpoint():
+    # Set key
+    status, headers, data = run_wsgi_request("POST", "/api/set-session-key", {"api_key": "AIzaSyTestKey123456789"})
+    assert status == "200 OK"
+    assert data["success"] is True
+    assert data["has_api_key"] is True
+    assert "..." in data["masked_key"]
+
+    # Clear key
+    status, headers, data_clear = run_wsgi_request("POST", "/api/set-session-key", {"api_key": ""})
+    assert status == "200 OK"
+    assert data_clear["success"] is True
+    assert data_clear["has_api_key"] is False
+
+
+def test_vercel_api_generate_content_with_session_key():
+    mock_content = {"slides": [{"slide_number": 1, "title": "Session Test Slide"}]}
+    with patch("core.gemini_client.GeminiService.generate_presentation_content", return_value=mock_content) as mock_fn:
+        status, headers, data = run_wsgi_request(
+            "POST",
+            "/api/generate-content",
+            {"topic": "Session Key Test", "api_key": "custom_session_key"},
+        )
+        assert status == "200 OK"
+        assert data["success"] is True
+        # Verify custom session key was passed to GeminiService
+        mock_fn.assert_called_once()
+        assert mock_fn.call_args.kwargs["api_key"] == "custom_session_key"

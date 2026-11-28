@@ -157,10 +157,14 @@ class AppConfig:
     @classmethod
     def set_defaults(cls, language: str, style: str, duration: int, slide_count: int) -> None:
         """Saves default preferences to .env."""
-        set_key(str(ENV_PATH), "DEFAULT_LANGUAGE", language)
-        set_key(str(ENV_PATH), "DEFAULT_TEACHING_STYLE", style)
-        set_key(str(ENV_PATH), "DEFAULT_DURATION_MINUTES", str(duration))
-        set_key(str(ENV_PATH), "DEFAULT_SLIDE_COUNT", str(slide_count))
+        if not IS_SERVERLESS and ENV_PATH.exists():
+            try:
+                set_key(str(ENV_PATH), "DEFAULT_LANGUAGE", language)
+                set_key(str(ENV_PATH), "DEFAULT_TEACHING_STYLE", style)
+                set_key(str(ENV_PATH), "DEFAULT_DURATION_MINUTES", str(duration))
+                set_key(str(ENV_PATH), "DEFAULT_SLIDE_COUNT", str(slide_count))
+            except OSError:
+                pass
         os.environ["DEFAULT_LANGUAGE"] = language
         os.environ["DEFAULT_TEACHING_STYLE"] = style
         os.environ["DEFAULT_DURATION_MINUTES"] = str(duration)

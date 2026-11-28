@@ -381,6 +381,7 @@ class GeminiService:
         key_points: Optional[str] = None,
         difficulty_level: str = "Beginner",
         model_name: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Generates structured presentation content for PowerPoint using Gemini."""
         if not topic or not topic.strip():
@@ -393,7 +394,7 @@ class GeminiService:
         if active:
             raise RuntimeError(QuotaCooldown.get_friendly_message())
 
-        client = get_genai_client()
+        client = get_genai_client(api_key=api_key)
         active_model = (model_name or AppConfig.get_active_model()).replace("models/", "")
         if active_model in DEPRECATED_MODELS:
             active_model = "gemini-3.8-flash"
@@ -502,13 +503,14 @@ Output JSON format:
         target_seconds_per_slide: int = 30,
         previous_narration: Optional[str] = None,
         model_name: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> str:
         """Generates conversational, spoken teaching narration for a specific slide."""
         active, remaining, _ = QuotaCooldown.is_active()
         if active:
             raise RuntimeError(QuotaCooldown.get_friendly_message())
 
-        client = get_genai_client()
+        client = get_genai_client(api_key=api_key)
         active_model = (model_name or AppConfig.get_active_model()).replace("models/", "")
         if active_model in DEPRECATED_MODELS:
             active_model = "gemini-3.8-flash"
@@ -571,13 +573,14 @@ Rules:
         style: str = "Friendly Teacher",
         language: str = "English",
         model_name: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> str:
         """Applies conversational edits to an existing narration script based on user feedback."""
         active, remaining, _ = QuotaCooldown.is_active()
         if active:
             raise RuntimeError(QuotaCooldown.get_friendly_message())
 
-        client = get_genai_client()
+        client = get_genai_client(api_key=api_key)
         active_model = (model_name or AppConfig.get_active_model()).replace("models/", "")
         if active_model in DEPRECATED_MODELS:
             active_model = "gemini-3.8-flash"

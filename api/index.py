@@ -198,6 +198,9 @@ def app(environ, start_response):
 
         # Route: GET /api/settings
         if path == "/api/settings":
+            active_key = AppConfig.get_api_key()
+            masked = f"{active_key[:6]}...{active_key[-4:]}" if len(active_key) >= 10 else ("Configured" if active_key else "")
+            key_source = "environment" if os.environ.get("GEMINI_API_KEY") else ("session" if active_key else "none")
             return json_response(
                 start_response,
                 200,
@@ -206,8 +209,60 @@ def app(environ, start_response):
                     "teaching_styles": AppConfig.TEACHING_STYLES,
                     "difficulty_levels": AppConfig.DIFFICULTY_LEVELS,
                     "active_model": AppConfig.get_active_model(),
+                    "supported_models": AppConfig.DEFAULT_FLASH_MODELS,
+                    "has_api_key": bool(active_key),
+                    "masked_key": masked,
+                    "key_source": key_source,
+                    "defaults": AppConfig.get_defaults(),
                     "cloud_storage_enabled": CloudStorageManager.is_configured(),
                     "storage_provider": CloudStorageManager.get_provider_name(),
+                },
+            )
+
+        # Route: POST /api/test-connection
+        if path == "/api/test-connection" and method == "POST":
+            req_key = body_data.get("api_key", "").strip() or None
+            target_model = body_data.get("model_name")
+            res = GeminiService.test_connection(api_key=req_key, model_name=target_model)
+            return json_response(start_response, 200, res)
+
+        # Route: POST /api/set-model
+        if path == "/api/set-model" and method == "POST":
+            model_name = body_data.get("model_name", "").strip()
+            if not model_name:
+                return json_response(start_response, 400, {"success": False, "error": "Model name is required."})
+            AppConfig.set_active_model(model_name)
+            return json_response(start_response, 200, {"success": True, "active_model": AppConfig.get_active_model()})
+
+        # Route: POST /api/save-defaults
+        if path == "/api/save-defaults" and method == "POST":
+            lang = body_data.get("language", "English")
+            style = body_data.get("teaching_style", "Friendly Teacher")
+            dur = int(body_data.get("duration_minutes", 3))
+            slides = int(body_data.get("slide_count", 6))
+            AppConfig.set_defaults(lang, style, dur, slides)
+            return json_response(start_response, 200, {"success": True, "defaults": AppConfig.get_defaults()})
+
+        # Route: POST /api/set-session-key
+        if path == "/api/set-session-key" and method == "POST":
+            key = body_data.get("api_key", "").strip()
+            if not key:
+                AppConfig.clear_api_key()
+                return json_response(
+                    start_response,
+                    200,
+                    {"success": True, "message": "API Key cleared from session.", "has_api_key": False},
+                )
+            AppConfig.set_api_key(key)
+            masked = f"{key[:6]}...{key[-4:]}" if len(key) >= 10 else "Configured"
+            return json_response(
+                start_response,
+                200,
+                {
+                    "success": True,
+                    "message": "API Key applied to current session memory.",
+                    "has_api_key": True,
+                    "masked_key": masked,
                 },
             )
 
@@ -222,6 +277,8 @@ def app(environ, start_response):
             if not topic:
                 return json_response(start_response, 400, {"success": False, "error": "Topic is required."})
 
+            req_key = body_data.get("api_key", "").strip() or environ.get("HTTP_X_GEMINI_API_KEY", "").strip() or None
+
             res = GeminiService.generate_presentation_content(
                 topic=topic,
                 target_audience=body_data.get("target_audience", "General Students"),
@@ -232,6 +289,7 @@ def app(environ, start_response):
                 key_points=body_data.get("key_points"),
                 difficulty_level=body_data.get("difficulty_level", "Beginner"),
                 model_name=body_data.get("model_name"),
+                api_key=req_key,
             )
             return json_response(start_response, 200, {"success": True, "data": res})
 
@@ -323,6 +381,7 @@ def app(environ, start_response):
             slide_number = int(body_data.get("slide_number", 1))
             total_slides = int(body_data.get("total_slides", 6))
             topic = body_data.get("topic", "")
+            req_key = body_data.get("api_key", "").strip() or environ.get("HTTP_X_GEMINI_API_KEY", "").strip() or None
 
             narration = GeminiService.generate_slide_narration(
                 slide=slide,
@@ -334,6 +393,7 @@ def app(environ, start_response):
                 target_seconds_per_slide=int(body_data.get("target_seconds", 30)),
                 previous_narration=body_data.get("previous_narration"),
                 model_name=body_data.get("model_name"),
+                api_key=req_key,
             )
             return json_response(start_response, 200, {"success": True, "narration": narration})
 
@@ -342,6 +402,7 @@ def app(environ, start_response):
             current_script = body_data.get("current_script", "")
             user_instruction = body_data.get("user_instruction", "").strip()
             slide_info = body_data.get("slide_info", {})
+            req_key = body_data.get("api_key", "").strip() or environ.get("HTTP_X_GEMINI_API_KEY", "").strip() or None
 
             if not user_instruction:
                 return json_response(start_response, 400, {"success": False, "error": "Edit instruction is required."})
@@ -353,6 +414,7 @@ def app(environ, start_response):
                 style=body_data.get("style", "Friendly Teacher"),
                 language=body_data.get("language", "English"),
                 model_name=body_data.get("model_name"),
+                api_key=req_key,
             )
             return json_response(start_response, 200, {"success": True, "revised_script": revised})
 
@@ -492,6 +554,10 @@ def app(environ, start_response):
                     "GET /api/settings",
                     "GET /api/voice-models",
                     "GET /api/list-projects",
+                    "POST /api/test-connection",
+                    "POST /api/set-model",
+                    "POST /api/save-defaults",
+                    "POST /api/set-session-key",
                     "POST /api/generate-content",
                     "POST /api/generate-pptx",
                     "POST /api/render-slide-images",
