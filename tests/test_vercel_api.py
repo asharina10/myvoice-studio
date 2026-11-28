@@ -154,3 +154,56 @@ def test_vercel_api_404_not_found():
     assert status == "404 Not Found"
     assert data["success"] is False
     assert "valid_endpoints" in data
+
+
+def test_vercel_api_oversized_payload_protection():
+    # Simulate an incoming payload exceeding 4.2 MB
+    environ = {
+        "REQUEST_METHOD": "POST",
+        "PATH_INFO": "/api/validate-audio",
+        "SERVER_NAME": "localhost",
+        "SERVER_PORT": "80",
+        "wsgi.url_scheme": "http",
+        "wsgi.input": io.BytesIO(b""),
+        "CONTENT_LENGTH": str(int(5.0 * 1024 * 1024)),  # 5 MB
+    }
+    response_status = []
+    response_headers = []
+
+    def start_response(status, headers):
+        response_status.append(status)
+        response_headers.extend(headers)
+
+    output = app(environ, start_response)
+    data = json.loads(b"".join(output).decode("utf-8"))
+
+    assert response_status[0] == "413 Payload Too Large"
+    assert data["success"] is False
+    assert "exceeds Vercel's 4.5 MB" in data["error"]
+
+
+def test_vercel_api_cloud_storage_integration():
+    slides = [{"title": "Cloud Slide", "bullet_points": ["Point 1"], "explanation": "Cloud test"}]
+    mock_url = "https://my-store.public.blob.vercel-storage.com/presentation.pptx"
+
+    with patch("core.object_storage.CloudStorageManager.is_configured", return_value=True), \
+         patch("core.object_storage.CloudStorageManager.upload_bytes", return_value=mock_url):
+        status, headers, data = run_wsgi_request("POST", "/api/generate-pptx", {"slides": slides, "topic": "Cloud Demo"})
+        assert status == "200 OK"
+        assert data["success"] is True
+        assert data["storage"] == "cloud"
+        assert data["download_url"] == mock_url
+
+
+def test_vercel_api_gemini_error_classification():
+    # Test 429 quota mapping
+    with patch("core.gemini_client.GeminiService.generate_presentation_content", side_effect=Exception("429 RESOURCE_EXHAUSTED")):
+        status, headers, data = run_wsgi_request("POST", "/api/generate-content", {"topic": "AI Error Test"})
+        assert status == "429 Too Many Requests"
+        assert "Quota Exhausted" in data["error"]
+
+    # Test 401 unauthenticated mapping
+    with patch("core.gemini_client.GeminiService.generate_presentation_content", side_effect=Exception("401 API_KEY_INVALID")):
+        status, headers, data = run_wsgi_request("POST", "/api/generate-content", {"topic": "Auth Error Test"})
+        assert status == "401 Unauthorized"
+        assert "Invalid or unconfigured GEMINI_API_KEY" in data["error"]

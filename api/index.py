@@ -3,6 +3,7 @@ MyVoice Studio - Vercel Serverless Function API Entrypoint
 Provides high-performance, stateless REST endpoints for AI presentation generation,
 PowerPoint (.pptx) download, slide image previews, slide narration, conversational script editing,
 neural audio synthesis, synchronized subtitles (SRT/VTT), voice validation, and project management.
+Includes 4.5 MB payload guards, cloud object storage integration (Vercel Blob), and granular error handling.
 """
 
 import base64
@@ -19,21 +20,45 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.config import AppConfig, PROJECTS_DIR
 from core.gemini_client import GeminiService, QuotaCooldown
+from core.object_storage import CloudStorageManager
 from core.ppt_generator import PowerPointGenerator
 from core.video_generator import SubtitleGenerator
 from core.voice_cloning import AudioValidator, VoiceModelEvaluator, VoiceSynthesisEngine
 from core.storage import ProjectStorage
 
+# 4.2 MB safe ceiling (under Vercel's 4.5 MB = 4,718,592 byte hard boundary)
+MAX_PAYLOAD_BYTES = int(4.2 * 1024 * 1024)
+
 
 def json_response(start_response, status_code: int, data: dict):
-    """Utility to emit clean JSON HTTP responses with CORS enabled."""
+    """
+    Emits clean JSON HTTP responses with CORS enabled.
+    Guards against exceeding Vercel's 4.5 MB serverless response boundary.
+    """
     body = json.dumps(data, indent=2).encode("utf-8")
+
+    # Intercept payloads approaching Vercel's hard limit and emit a graceful 413 error
+    if len(body) > MAX_PAYLOAD_BYTES:
+        error_payload = {
+            "success": False,
+            "error": (
+                f"Response payload ({len(body) / (1024 * 1024):.1f} MB) exceeds Vercel's 4.5 MB limit. "
+                "Please reduce slide count, compress media, or configure Vercel Blob cloud storage."
+            ),
+        }
+        body = json.dumps(error_payload, indent=2).encode("utf-8")
+        status_code = 413
+
     status_map = {
         200: "200 OK",
         400: "400 Bad Request",
+        401: "401 Unauthorized",
+        403: "403 Forbidden",
         404: "404 Not Found",
+        413: "413 Payload Too Large",
         429: "429 Too Many Requests",
         500: "500 Internal Server Error",
+        503: "503 Service Unavailable",
     }
     status = status_map.get(status_code, f"{status_code} Status")
     headers = [
@@ -62,11 +87,23 @@ def app(environ, start_response):
         start_response("200 OK", headers)
         return [b""]
 
-    # Read body for POST requests
+    # Read body for POST requests with incoming payload size protection
     body_data = {}
     if method == "POST":
         try:
             content_length = int(environ.get("CONTENT_LENGTH", 0))
+            if content_length > MAX_PAYLOAD_BYTES:
+                return json_response(
+                    start_response,
+                    413,
+                    {
+                        "success": False,
+                        "error": (
+                            f"Uploaded request payload ({content_length / (1024 * 1024):.1f} MB) exceeds Vercel's 4.5 MB serverless limit. "
+                            "Please compress media or upload a shorter audio recording (under 30s recommended)."
+                        ),
+                    },
+                )
             if content_length > 0:
                 raw_body = environ["wsgi.input"].read(content_length).decode("utf-8")
                 body_data = json.loads(raw_body)
@@ -86,6 +123,8 @@ def app(environ, start_response):
                     "active_model": AppConfig.get_active_model(),
                     "quota_cooldown_active": active,
                     "cooldown_remaining_sec": remaining,
+                    "cloud_storage_enabled": CloudStorageManager.is_configured(),
+                    "storage_provider": CloudStorageManager.get_provider_name(),
                     "version": "1.0.0",
                 },
             )
@@ -112,6 +151,8 @@ def app(environ, start_response):
                     "teaching_styles": AppConfig.TEACHING_STYLES,
                     "difficulty_levels": AppConfig.DIFFICULTY_LEVELS,
                     "active_model": AppConfig.get_active_model(),
+                    "cloud_storage_enabled": CloudStorageManager.is_configured(),
+                    "storage_provider": CloudStorageManager.get_provider_name(),
                 },
             )
 
@@ -152,17 +193,41 @@ def app(environ, start_response):
 
             try:
                 PowerPointGenerator.create_presentation(slides, topic, temp_pptx, theme_name)
+                safe_name = "".join(c for c in topic if c.isalnum() or c in (" ", "_", "-")).strip().replace(" ", "_")
+                filename = f"{safe_name or 'presentation'}.pptx"
+
                 with open(temp_pptx, "rb") as f:
                     pptx_bytes = f.read()
+
+                # If cloud object storage (e.g. Vercel Blob) is configured, deliver via direct public CDN URL
+                if CloudStorageManager.is_configured():
+                    cloud_url = CloudStorageManager.upload_bytes(
+                        pptx_bytes,
+                        filename,
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    )
+                    if cloud_url:
+                        return json_response(
+                            start_response,
+                            200,
+                            {
+                                "success": True,
+                                "filename": filename,
+                                "download_url": cloud_url,
+                                "storage": "cloud",
+                            },
+                        )
+
+                # Default fallback: Direct inline Base64 streaming
                 b64_str = base64.b64encode(pptx_bytes).decode("utf-8")
-                safe_name = "".join(c for c in topic if c.isalnum() or c in (" ", "_", "-")).strip().replace(" ", "_")
                 return json_response(
                     start_response,
                     200,
                     {
                         "success": True,
-                        "filename": f"{safe_name or 'presentation'}.pptx",
+                        "filename": filename,
                         "pptx_base64": b64_str,
+                        "storage": "inline",
                     },
                 )
             finally:
@@ -179,11 +244,23 @@ def app(environ, start_response):
 
             with tempfile.TemporaryDirectory() as td:
                 img_paths = PowerPointGenerator.render_slide_images(slides, topic, td, theme_name, width=1280, height=720)
+
+                # If cloud object storage is configured, upload images directly to avoid Base64 inflation
+                if CloudStorageManager.is_configured():
+                    cloud_imgs = []
+                    for idx, p in enumerate(img_paths):
+                        with open(p, "rb") as im_f:
+                            c_url = CloudStorageManager.upload_bytes(im_f.read(), f"slide_{idx+1}.png", "image/png")
+                            if c_url:
+                                cloud_imgs.append(c_url)
+                    if len(cloud_imgs) == len(img_paths):
+                        return json_response(start_response, 200, {"success": True, "images": cloud_imgs, "storage": "cloud"})
+
                 images_b64 = []
                 for p in img_paths:
                     with open(p, "rb") as im_f:
                         images_b64.append("data:image/png;base64," + base64.b64encode(im_f.read()).decode("utf-8"))
-            return json_response(start_response, 200, {"success": True, "images": images_b64})
+            return json_response(start_response, 200, {"success": True, "images": images_b64, "storage": "inline"})
 
         # Route: POST /api/generate-narration
         if path == "/api/generate-narration" and method == "POST":
@@ -245,8 +322,28 @@ def app(environ, start_response):
                     gender=gender,
                     speed_multiplier=speed,
                 )
+
                 with open(temp_wav, "rb") as f:
-                    wav_b64 = base64.b64encode(f.read()).decode("utf-8")
+                    wav_bytes = f.read()
+
+                # If cloud object storage is available, upload directly to cloud CDN
+                if CloudStorageManager.is_configured():
+                    cloud_url = CloudStorageManager.upload_bytes(wav_bytes, "narration_audio.wav", "audio/wav")
+                    if cloud_url:
+                        return json_response(
+                            start_response,
+                            200,
+                            {
+                                "success": True,
+                                "audio_url": cloud_url,
+                                "duration": res["duration"],
+                                "voice_used": res.get("voice_used"),
+                                "storage": "cloud",
+                            },
+                        )
+
+                # Inline Base64 streaming
+                wav_b64 = base64.b64encode(wav_bytes).decode("utf-8")
                 return json_response(
                     start_response,
                     200,
@@ -255,6 +352,7 @@ def app(environ, start_response):
                         "audio_base64": f"data:audio/wav;base64,{wav_b64}",
                         "duration": res["duration"],
                         "voice_used": res.get("voice_used"),
+                        "storage": "inline",
                     },
                 )
             finally:
@@ -354,8 +452,28 @@ def app(environ, start_response):
         )
 
     except RuntimeError as e:
-        status_code = 429 if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) else 500
-        return json_response(start_response, status_code, {"success": False, "error": str(e)})
+        err_msg = str(e)
+        status_code = 429 if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower() else 500
+        return json_response(start_response, status_code, {"success": False, "error": err_msg})
 
     except Exception as e:
-        return json_response(start_response, 500, {"success": False, "error": f"Internal server error: {str(e)}"})
+        err_msg = str(e)
+        status_code = 500
+        # Granular API and Gemini error classification
+        if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg or "quota" in err_msg.lower():
+            status_code = 429
+            err_msg = f"Gemini API Quota Exhausted (HTTP 429). Google requested a cooldown before retrying. Details: {err_msg}"
+        elif "401" in err_msg or "invalid api key" in err_msg.lower() or "unauthenticated" in err_msg.lower():
+            status_code = 401
+            err_msg = "Invalid or unconfigured GEMINI_API_KEY. Please configure your key in Vercel Project Settings > Environment Variables."
+        elif "403" in err_msg or "permission denied" in err_msg.lower():
+            status_code = 403
+            err_msg = "Gemini API Permission Denied (HTTP 403). Please verify account API permissions in Google AI Studio."
+        elif "404" in err_msg or "model not found" in err_msg.lower():
+            status_code = 404
+            err_msg = f"Selected Gemini model is not accessible. Configured model: {AppConfig.get_active_model()}."
+        elif "503" in err_msg or "unavailable" in err_msg.lower():
+            status_code = 503
+            err_msg = "Gemini service temporarily unavailable (HTTP 503). Please retry in a few moments."
+
+        return json_response(start_response, status_code, {"success": False, "error": err_msg})

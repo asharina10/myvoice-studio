@@ -610,10 +610,12 @@
         const data = await res.json();
         if (data.success) {
           const link = document.createElement('a');
-          link.href = 'data:application/vnd.openxmlformats-officedocument.presentationml.presentation;base64,' + data.pptx_base64;
+          const pptxUrl = data.download_url || ('data:application/vnd.openxmlformats-officedocument.presentationml.presentation;base64,' + data.pptx_base64);
+          link.href = pptxUrl;
           link.download = data.filename || 'presentation.pptx';
           link.click();
-          status.innerHTML = '<div class="alert alert-success">✅ Downloaded PowerPoint file (.pptx)!</div>';
+          const storageTag = data.storage === 'cloud' ? ' (via Cloud CDN)' : '';
+          status.innerHTML = `<div class="alert alert-success">✅ Downloaded PowerPoint file (.pptx)${storageTag}!</div>`;
         } else {
           status.innerHTML = `<div class="alert alert-error">❌ ${data.error}</div>`;
         }
@@ -684,13 +686,15 @@
         });
         const data = await res.json();
         if (data.success) {
+          const audioSrc = data.audio_url || data.audio_base64;
+          const storageTag = data.storage === 'cloud' ? ' (Cloud CDN)' : '';
           container.innerHTML = `
-            <div class="alert alert-success">✅ Audio synthesized successfully! Duration: ${data.duration}s</div>
+            <div class="alert alert-success">✅ Audio synthesized successfully! Duration: ${data.duration}s${storageTag}</div>
             <div style="margin-top: 10px;">
-              <audio controls autoplay src="${data.audio_base64}" style="width: 100%;"></audio>
+              <audio controls autoplay src="${audioSrc}" style="width: 100%;"></audio>
             </div>
             <div style="margin-top: 10px;">
-              <a href="${data.audio_base64}" download="slide_narration.wav" class="btn-secondary" style="display: inline-block; text-decoration: none;">📥 Download Slide WAV</a>
+              <a href="${audioSrc}" download="slide_narration.wav" class="btn-secondary" style="display: inline-block; text-decoration: none;">📥 Download Slide WAV</a>
             </div>
           `;
         } else {
@@ -751,9 +755,22 @@
         alert("Please select an audio file first.");
         return;
       }
-      container.innerHTML = '<div class="alert alert-info">⏳ Analyzing audio SNR, sample rate, and energy...</div>';
 
       const file = fileInput.files[0];
+
+      // Pre-upload payload check for Vercel's 4.5 MB serverless limit
+      if (file.size > 3.5 * 1024 * 1024) {
+        container.innerHTML = `
+          <div class="alert alert-error">
+            ⚠️ <strong>Audio file size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds serverless upload limit (3.5 MB).</strong><br>
+            Vercel serverless functions enforce a strict 4.5 MB total request payload limit.<br>
+            <em>Recommendation: Upload a clean 10–30 second voice sample in WAV or MP3 format (typically 300 KB – 1.5 MB).</em>
+          </div>`;
+        return;
+      }
+
+      container.innerHTML = '<div class="alert alert-info">⏳ Analyzing audio SNR, sample rate, and energy...</div>';
+
       const reader = new FileReader();
       reader.onload = async function() {
         try {
