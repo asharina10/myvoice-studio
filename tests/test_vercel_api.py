@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 from api.index import app
 
 
-def run_wsgi_request(method="GET", path="/api/health", body=None):
+def run_wsgi_request(method="GET", path="/api/health", body=None, environ_extra=None):
     """Simulates a WSGI request to test api/index.py."""
     environ = {
         "REQUEST_METHOD": method,
@@ -25,6 +25,8 @@ def run_wsgi_request(method="GET", path="/api/health", body=None):
         raw_bytes = json.dumps(body).encode("utf-8")
         environ["wsgi.input"] = io.BytesIO(raw_bytes)
         environ["CONTENT_LENGTH"] = str(len(raw_bytes))
+    if environ_extra:
+        environ.update(environ_extra)
 
     response_status = []
     response_headers = []
@@ -207,3 +209,45 @@ def test_vercel_api_gemini_error_classification():
         status, headers, data = run_wsgi_request("POST", "/api/generate-content", {"topic": "Auth Error Test"})
         assert status == "401 Unauthorized"
         assert "Invalid or unconfigured GEMINI_API_KEY" in data["error"]
+
+
+def test_vercel_api_routing_variations():
+    # 1. Exact bug verification: /api/index.py must not 404
+    status, headers, data = run_wsgi_request("GET", "/api/index.py")
+    assert status == "200 OK"
+    assert data["status"] == "healthy"
+
+    # 2. Bare /api route
+    status, headers, data = run_wsgi_request("GET", "/api")
+    assert status == "200 OK"
+    assert data["status"] == "healthy"
+
+    # 3. Path with /api/index.py/ prefix
+    status, headers, data = run_wsgi_request("GET", "/api/index.py/models")
+    assert status == "200 OK"
+    assert data["success"] is True
+
+    # 4. Vercel edge rewrite passing HTTP_X_MATCHED_PATH
+    status, headers, data = run_wsgi_request("GET", "/api", environ_extra={"HTTP_X_MATCHED_PATH": "/api/settings"})
+    assert status == "200 OK"
+    assert "languages" in data
+
+    # 5. Vercel edge rewrite passing query parameter (?path=models)
+    status, headers, data = run_wsgi_request("GET", "/api", environ_extra={"QUERY_STRING": "path=models"})
+    assert status == "200 OK"
+    assert data["success"] is True
+
+    # 6. Route requested without /api prefix
+    status, headers, data = run_wsgi_request("GET", "/health")
+    assert status == "200 OK"
+    assert data["status"] == "healthy"
+
+
+def test_vercel_static_index_html_present():
+    from pathlib import Path
+    index_file = Path(__file__).resolve().parent.parent / "public" / "index.html"
+    assert index_file.exists(), "public/index.html must exist for static serving at /"
+    content = index_file.read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in content
+    assert "MyVoice Studio" in content
+    assert "tab-create" in content

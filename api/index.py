@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import parse_qs
 
 # Ensure core modules are discoverable on Vercel runtime
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -72,10 +73,64 @@ def json_response(start_response, status_code: int, data: dict):
     return [body]
 
 
+def resolve_api_path(environ: dict) -> str:
+    """
+    Robustly resolves the API route path across local WSGI tests,
+    Vercel edge rewrites, and serverless proxies.
+    Handles /api, /api/index.py, query-string forwarding (:path*),
+    and custom headers like HTTP_X_MATCHED_PATH.
+    """
+    # 1. Check Vercel's original matched path header if provided
+    matched = environ.get("HTTP_X_MATCHED_PATH", "").split("?")[0].strip()
+    if matched and matched not in ("/api/index.py", "/api/index", "/api"):
+        path = matched
+    else:
+        # 2. Check query string parameters forwarded by Vercel rewrites (e.g. ?path=health)
+        qs = parse_qs(environ.get("QUERY_STRING", ""))
+        if "path" in qs and qs["path"][0]:
+            sub = qs["path"][0].strip("/")
+            path = f"/api/{sub}"
+        elif "__path" in qs and qs["__path"][0]:
+            sub = qs["__path"][0].strip("/")
+            path = f"/api/{sub}"
+        else:
+            # 3. Check standard URI headers
+            req_uri = environ.get("REQUEST_URI", "").split("?")[0].strip()
+            fwd_uri = environ.get("HTTP_X_FORWARDED_URI", "").split("?")[0].strip()
+            raw_uri = environ.get("RAW_URI", "").split("?")[0].strip()
+            candidates = [req_uri, fwd_uri, raw_uri]
+            valid = next(
+                (c for c in candidates if c and c not in ("/api/index.py", "/api/index", "/api", "/")),
+                None,
+            )
+            if valid:
+                path = valid
+            else:
+                # 4. Fallback to standard WSGI PATH_INFO
+                path = environ.get("PATH_INFO", "/").split("?")[0].strip()
+
+    # Clean trailing slashes
+    path = path.rstrip("/") or "/"
+
+    # Strip /api/index.py or /api/index prefixes if present
+    if path.startswith("/api/index.py/"):
+        path = "/api/" + path[len("/api/index.py/"):].lstrip("/")
+    elif path.startswith("/api/index/"):
+        path = "/api/" + path[len("/api/index/"):].lstrip("/")
+    elif path in ("/api/index.py", "/api/index", "/api", "/"):
+        path = "/api/health"
+
+    # Normalize to ensure /api prefix if subpath was given without it (e.g. /health -> /api/health)
+    if not path.startswith("/api") and path != "/":
+        path = "/api" + path
+
+    return path
+
+
 def app(environ, start_response):
     """Standard WSGI entrypoint executed by @vercel/python."""
     method = environ.get("REQUEST_METHOD", "GET").upper()
-    path = environ.get("PATH_INFO", "/").rstrip("/")
+    path = resolve_api_path(environ)
 
     # Handle CORS preflight
     if method == "OPTIONS":
@@ -112,7 +167,7 @@ def app(environ, start_response):
 
     try:
         # Route: GET /api/health
-        if path in ("/api/health", "/api"):
+        if path in ("/api/health", "/api", "/api/index.py", "/api/index"):
             active, remaining, reason = QuotaCooldown.is_active()
             return json_response(
                 start_response,
